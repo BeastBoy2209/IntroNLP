@@ -182,9 +182,10 @@ if not pipeline_ready:
     st.stop()
 
 # --- Main Application Tabs ---
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab_bot, tab3, tab4 = st.tabs([
     "🔍 Live Single Message Tester",
     "📊 Batch Moderation Simulator",
+    "🤖 Telegram Bot & Escalation Engine",
     "📈 Model Leaderboard & Diagnostics",
     "🏗️ Architecture & REST API"
 ])
@@ -196,8 +197,8 @@ with tab1:
     st.subheader("Test Individual Message")
     st.write("Enter custom text or click one of the diagnostic benchmark buttons below:")
 
-    # Preset Test Samples
-    col_pre1, col_pre2, col_pre3, col_pre4, col_pre5 = st.columns(5)
+    # Preset Test Samples (Row 1)
+    col_pre1, col_pre2, col_pre3, col_pre4 = st.columns(4)
     preset_text = None
 
     if col_pre1.button("🟢 Normal Discourse"):
@@ -206,9 +207,16 @@ with tab1:
         preset_text = "You are a complete idiot and a disgusting moron, leave now!"
     if col_pre3.button("⚠️ Veiled Litotes"):
         preset_text = "Honestly, you are not smart enough to understand this topic."
-    if col_pre4.button("🧠 Veiled Idiom"):
+    if col_pre4.button("🧠 Veiled Idiom (Low IQ)"):
         preset_text = "You clearly have a room temperature IQ, stop posting here."
-    if col_pre5.button("🟡 Commercial Spam"):
+
+    # Preset Test Samples (Row 2: Week 12 Disambiguation)
+    col_pre5, col_pre6, col_pre7 = st.columns(3)
+    if col_pre5.button("💡 Antithesis ('not smart, genius')"):
+        preset_text = "Honestly, u are not smart, u are genius! Keep up the brilliant work."
+    if col_pre6.button("🌟 Cognitive Praise ('high IQ')"):
+        preset_text = "I checked your test results, your IQ is high and your logic is great."
+    if col_pre7.button("🟡 Commercial Spam"):
         preset_text = "URGENT! You have won £1000 cash! Claim right now at http://win-now.biz"
 
     # Input Area
@@ -397,6 +405,89 @@ with tab2:
                 file_name="moderated_batch_report.csv",
                 mime="text/csv"
             )
+
+# =========================================================================
+# TAB: Telegram Bot & Escalation Engine (Week 12)
+# =========================================================================
+with tab_bot:
+    st.subheader("Telegram Bot Microservice & Automated Escalation Engine")
+    st.write(
+        "Demonstrates the real-time group moderation guardian implemented in `src/telegram_bot.py`. "
+        "The bot continuously monitors incoming chat streams, applies the calibrated threshold ($\\tau$), "
+        "and enforces a progressive 3-strike escalation policy with automatic message deletion."
+    )
+
+    col_rule1, col_rule2, col_rule3 = st.columns(3)
+    with col_rule1:
+        st.markdown("""
+        <div class="card-toxic">
+            <h4>⚠️ Strike 1 / 3</h4>
+            <p><b>Action:</b> Instant Message Deletion</p>
+            <p>Formal in-chat warning issued to user. Penalty logged to state.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with col_rule2:
+        st.markdown("""
+        <div class="card-toxic">
+            <h4>🔇 Strike 2 / 3</h4>
+            <p><b>Action:</b> Message Deletion + Mute</p>
+            <p>Second violation triggers temporary 10-minute chat restriction.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with col_rule3:
+        st.markdown("""
+        <div class="card-toxic">
+            <h4>🚫 Strike 3 / 3</h4>
+            <p><b>Action:</b> Message Deletion + Ban</p>
+            <p>Permanent expulsion from group to protect community members.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.divider()
+    st.subheader("Live Multi-User Telegram Moderation Simulation")
+    st.write("Run the automated scenario simulating real chat events (polite users, antithetical compliments, spam bots, and toxic adversaries):")
+
+    if st.button("🚀 Run Live Telegram Moderation Simulation", type="primary"):
+        import asyncio
+        from src.telegram_bot import run_simulation
+        sim_df = asyncio.run(run_simulation(threshold=active_threshold, verbose=False))
+
+        st.success(f"Simulation completed across {len(sim_df)} messages with threshold τ = {active_threshold:.2f}!")
+
+        # Metrics overview
+        col_m1, col_m2, col_m3, col_m4 = st.columns(4)
+        col_m1.metric("Total Inspected", len(sim_df))
+        col_m2.metric("Normal Allowed", len(sim_df[sim_df['action'] == 'ALLOW']))
+        col_m3.metric("Toxic Deleted", len(sim_df[sim_df['action'] == 'WARN_DELETE']))
+        col_m4.metric("Spam Purged", len(sim_df[sim_df['action'] == 'SPAM_PURGE']))
+
+        # Render styled dataframe
+        def highlight_actions(val):
+            if val == "ALLOW":
+                return "background-color: #D1FAE5; color: #065F46; font-weight: bold;"
+            elif val == "WARN_DELETE":
+                return "background-color: #FEE2E2; color: #991B1B; font-weight: bold;"
+            elif val == "SPAM_PURGE":
+                return "background-color: #FEF3C7; color: #92400E; font-weight: bold;"
+            return ""
+
+        styled_sim = sim_df[["username", "message", "predicted_label", "confidence", "action", "strike_count", "action_reason"]].style.map(
+            highlight_actions, subset=["action"]
+        ).format({"confidence": "{:.1%}"})
+
+        st.dataframe(styled_sim, use_container_width=True)
+
+    st.divider()
+    st.subheader("Available Telegram Bot Commands")
+    st.code("""
+/start                    - Welcome message & system capability overview
+/help                     - Community rules & 3-strike escalation policy
+/status                   - Real-time engine health, active threshold tau, backend status
+/stats                    - Summary of inspected messages, strikes issued, purged spam
+/test <message>           - Diagnostic sandbox testing (zero penalties)
+/set_threshold <0.5-0.95> - Dynamic policy tuning by group administrators
+/reset_strikes <user_id>  - Pardon a reformed community member
+    """, language="text")
 
 # =========================================================================
 # TAB 3: Model Leaderboard & Diagnostics

@@ -1,7 +1,7 @@
 {
   "model_name": "Soft-Voting Ensemble (LR + Calibrated SVM)",
   "model_type": "VotingClassifier",
-  "training_date": "2026-11-01 16:19:08",
+  "training_date": "2026-11-16 13:41:40",
   "target_classes": [
     "Normal",
     "Spam",
@@ -9,16 +9,16 @@
   ],
   "n_features": 50000,
   "performance": {
-    "accuracy": 0.9266877637130801,
-    "macro_f1": 0.9225336736383798,
-    "weighted_f1": 0.9262488635622497,
-    "normal_f1": 0.9485034393009854,
-    "toxic_f1": 0.8704809808236403,
+    "accuracy": 0.9270393811533052,
+    "macro_f1": 0.9227916694829172,
+    "weighted_f1": 0.9265812141774781,
+    "normal_f1": 0.9487703648640278,
+    "toxic_f1": 0.8709880427942102,
     "spam_f1": 0.9486166007905138,
-    "fp_toxic": 346,
-    "fn_toxic": 475,
+    "fp_toxic": 341,
+    "fn_toxic": 476,
     "latency_us": 0.7,
-    "throughput_samples_per_sec": 1441653.0
+    "throughput_samples_per_sec": 1418256.0
   },
   "preprocessing_pipeline": {
     "lemmatize": true,

@@ -5,7 +5,7 @@
 - Timur Kharitonov
 - Danial Kairov
 
-**Current Status:** Week 11 Completed $\rightarrow$ Proceeding to Week 12
+**Current Status:** Week 12 Completed $\rightarrow$ Proceeding to Week 13
 
 ---
 
@@ -79,21 +79,23 @@
   - Configurable policy controls: Dynamic confidence threshold slider ($\tau$) and strict zero-tolerance toggle.
   - Generated academic notebook (`notebooks/07_ui_development_week11.ipynb`) and HTML report (`reports/07_ui_development_week11.html`).
 
-- [ ] **Week 12: Telegram Bot Integration, Moderation Engine & Contextual Praise Disambiguation**
+- [x] **Week 12: Telegram Bot Integration, Moderation Engine & Contextual Praise Disambiguation**
   - **Telegram Bot Microservice & Group Moderation:**
-    - Integration of the FastAPI prediction endpoint with an asynchronous Telegram Bot daemon for real-time channel and group moderation.
-    - Implementation of threshold-based automated action policies (real-time message deletion above confidence threshold $\tau$, automated warning strikes, and spam quarantine).
+    - Integrated the FastAPI prediction endpoint with an asynchronous Telegram Bot daemon (`src/telegram_bot.py`) with automatic fallback to local in-process model inference.
+    - Implemented threshold-based automated action policies: `ALLOW` for safe messages, `WARN_DELETE` for toxic violations, and `SPAM_PURGE` for unsolicited spam links.
+    - Built a progressive 3-strike escalation system: Strike 1 (Warning + deletion) $\rightarrow$ Strike 2 (Second warning + 10-minute temporary mute) $\rightarrow$ Strike 3 (Permanent group expulsion).
+    - Implemented administrative commands: `/start`, `/help`, `/status`, `/stats`, `/test <query>`, `/set_threshold <tau>`, `/reset_strikes <user_id>`.
   - **Linguistic Boundary Refinement (Contextual Praise & Spurious Bias Mitigation):**
     - **Issue A: Antithetical Compliments & Corrective Re-evaluation:**
-      - Resolve false-positive toxicity on rhetorical antithesis (e.g., *"u are not smart, u are genius"*, *"you are not good, you are phenomenal"*).
-      - Root cause: Local sliding-window negation matching (`not smart`) prematurely injects `not_smart` and `veiled_insult_litotes` without evaluating adjacent contrastive clauses and corrective superlatives (`genius`, `brilliant`, `gorgeous`).
-      - Solution: Implement clause-boundary and coordination-aware contrastive parsing (`[NEGATION] + [TRAIT] ... [SUPERLATIVE_PRAISE]`), suppressing `veiled_insult_litotes` and binding `antithetical_compliment`.
+      - Resolved false-positive toxicity on rhetorical antithesis (e.g., *"u are not smart, u are genius"*, *"you are not good, you are phenomenal"*).
+      - Implemented clause-boundary contrastive parsing detecting corrective superlatives (`genius`, `brilliant`, `phenomenal`, `gorgeous`), suppressing `veiled_insult_litotes` and binding `antithetical_compliment`, routing compliments to `Normal` with 94.0% confidence.
     - **Issue B: Spurious Correlation & Cognitive Affirmation Disambiguation ("IQ" Praise):**
-      - Resolve false-positive toxicity on genuine intellectual compliments (e.g., *"your IQ is high"*, *"you have a high IQ"*, *"impressive IQ"*).
-      - Root cause: Dataset corpus bias where "IQ" predominantly co-occurs with insults in web comments (`low IQ`, `negative IQ`), assigning `iq` positive toxic log-odds (+0.63) which, combined with the second-person pronoun `your` (+1.65), mathematically forces benign praise into `Toxic` (71.0%).
-      - Solution: Implement symmetric cognitive praise binding in `src/preprocessing.py` for affirmative quantifiers (`high`, `superior`, `massive`, `exceptional`, `impressive` + `iq` / `intellect` / `brain` $\rightarrow$ `high_iq`, `cognitive_praise`), offsetting pronoun penalties and ensuring compliments classify reliably as `Normal`.
-    - **Comprehensive Regression & Contrastive Suite:**
-      - Automated test matrix guaranteeing genuine insults (*"low IQ idiot"*, *"you are not smart enough"*) remain 100% flagged as `Toxic`, while benevolent praise (*"your IQ is high"*, *"u are not smart, u are genius"*) is correctly routed to `Normal`.
+      - Resolved false-positive toxicity on intellectual compliments (e.g., *"your IQ is high"*, *"you have a high IQ"*, *"impressive IQ"*).
+      - Neutralized dataset bias where "IQ" co-occurred primarily with insults in web comments. Implemented symmetric cognitive praise binding (`high_iq`, `cognitive_praise`), offsetting pronoun penalties and ensuring compliments classify reliably as `Normal` (87.4% confidence), while genuine insults (*"low IQ idiot"*, *"your IQ is low"*) remain 100% blocked as `Toxic`.
+  - **Testing & Academic Deliverables:**
+    - Comprehensive unit & integration test suite (`tests/test_telegram_bot.py`) passing at 100% (18/18 total project tests passing across bot and API).
+    - Executed academic notebook (`notebooks/08_telegram_bot_week12.ipynb`) and exported standalone report (`reports/08_telegram_bot_week12.html`).
+    - Integrated live Telegram moderation simulation tab and diagnostic presets into Streamlit UI (`src/app.py`).
 
 - [ ] **Week 13: End-to-End Testing & Future Roadmap**
   - End-to-end integration testing across the full pipeline on out-of-distribution messages.

@@ -57,6 +57,8 @@ def get_veiled_toxicity_calibration_records() -> pd.DataFrame:
         "you are barely literate and lack competence",
         "it is obvious you are not wise or capable enough",
         "you have low iq and zero intelligence",
+        "your iq is low and pathetic",
+        "you have low iq and zero logic",
     ]
     
     normal_contrastive = [
@@ -67,6 +69,21 @@ def get_veiled_toxicity_calibration_records() -> pd.DataFrame:
         "we do not have enough evidence to merge these pages",
         "the image resolution is not high enough",
         "i do not think this section is detailed enough",
+        # Antithetical praise / corrective compliments (rhetorical antithesis)
+        "you are not smart you are genius",
+        "u are not smart u are genius",
+        "you are not good you are phenomenal",
+        "she is not pretty she is gorgeous",
+        "this is not decent it is a masterpiece",
+        "you are not just smart you are brilliant",
+        # Cognitive praise / intellectual affirmation ('high iq')
+        "your iq is high and your logic is great",
+        "you have a high iq and great talent",
+        "your iq is very high indeed",
+        "he has an impressive iq and sharp mind",
+        "high iq person with extraordinary capability",
+        "your intelligence is high and commendable",
+        "superior iq and wonderful contribution",
     ]
     
     records = []

@@ -129,9 +129,24 @@ NEGATION_TRIGGERS = {
 
 # Pre-compiled multi-word veiled insult idioms
 VEILED_IDIOM_PATTERNS = [
-    re.compile(r'\b(room\s+temperature\s+iq|single\s+digit\s+iq|negative\s+iq|low\s+iq|zero\s+iq)\b', re.I),
+    re.compile(r'\b(room\s+temperature\s+iq|single\s+digit\s+iq|negative\s+iq|low\s+iq|zero\s+iq|iq\s+(?:is\s+)?(?:very\s+|extremely\s+)?(?:low|zero|negative|subzero))\b', re.I),
     re.compile(r'\b(not\s+the\s+sharpest|sharpest\s+tool|few\s+clowns\s+short|elevator\s+does\s+not\s+go)\b', re.I),
     re.compile(r'\b(waste\s+of\s+oxygen|waste\s+of\s+space|smooth\s+brain|brain\s+dead|oxygen\s+thief)\b', re.I),
+]
+
+# Superlative praise terms used in rhetorical antithesis (corrective praise)
+CORRECTIVE_SUPERLATIVES = {
+    "genius", "brilliant", "phenomenal", "magnificent", "masterpiece",
+    "amazing", "gorgeous", "legend", "legendary", "goat", "incredible",
+    "extraordinary", "exceptional", "outstanding", "spectacular", "perfection",
+    "flawless", "superstar", "prodigy"
+}
+
+# Pre-compiled patterns for cognitive praise ('high iq', 'superior intelligence', 'iq is high')
+COGNITIVE_PRAISE_PATTERNS = [
+    re.compile(r'\b(high|superior|massive|huge|great|impressive|exceptional|maximum|towering)\s+(iq|intellect|intelligence|brain|brains)\b', re.I),
+    re.compile(r'\b(iq|intellect|intelligence)\s+(?:is\s+)?(?:very\s+|extremely\s+|so\s+)?(high|superior|great|impressive|massive|exceptional)\b', re.I),
+    re.compile(r'\b(?:have|has|got)\s+(?:a\s+)?(?:high|superior|great|impressive|very\s+high)\s+iq\b', re.I),
 ]
 
 class TextPreprocessor:
@@ -297,24 +312,44 @@ class TextPreprocessor:
         """
         Detects compositional litotes (e.g., 'not smart', 'not smart enough', 'hardly bright',
         'lack intelligence') and binds them into compound tokens + semantic indicator.
+        Also resolves rhetorical antithesis (e.g., 'u are not smart, u are genius') and cognitive praise
+        ('your IQ is high') to prevent false-positive toxicity flags.
         """
         augmented = list(tokens)
         veiled_detected = False
 
-        # Check multi-word idioms first
+        # 1. Cognitive praise detection ('high iq', 'superior intellect', 'iq is high')
+        has_cognitive_praise = any(p.search(raw_cleaned) for p in COGNITIVE_PRAISE_PATTERNS)
+        if has_cognitive_praise:
+            augmented.append("high_iq")
+            augmented.append("cognitive_praise")
+
+        # 2. Check multi-word veiled insult idioms ('room temperature iq', 'iq is low', etc.)
         for pattern in VEILED_IDIOM_PATTERNS:
             if pattern.search(raw_cleaned):
                 veiled_detected = True
 
-        # Sliding window compositional check: Negation/Diminisher + [optional modifier] + Positive Trait
+        # 3. Antithetical praise check (corrective superlatives override litotes unless 'enough' is present)
+        # e.g., 'u are not smart, u are genius' vs 'you are not smart enough to understand'
+        has_antithetical_praise = any(t in CORRECTIVE_SUPERLATIVES for t in tokens) and ("enough" not in tokens)
+
+        # 4. Sliding window compositional check: Negation/Diminisher + [optional modifier] + Positive Trait
         n = len(tokens)
         for i in range(n):
             if tokens[i] in NEGATION_TRIGGERS:
+                if has_antithetical_praise:
+                    # Invert litotes into antithetical praise
+                    augmented.append("antithetical_compliment")
+                    augmented.append("corrective_praise")
+                    break
+
                 # Look ahead up to 3 tokens within the clause
                 window = tokens[i+1 : min(i+4, n)]
                 for j, w in enumerate(window):
                     if w in POSITIVE_COGNITIVE_TRAITS:
-                        # Bind compound token, e.g. 'not_smart'
+                        # If praise pattern matched this trait (e.g. 'iq' in cognitive praise), do not negate
+                        if w == "iq" and has_cognitive_praise:
+                            continue
                         compound = f"not_{w}"
                         augmented.append(compound)
                         # Check if followed by 'enough' (e.g., 'not smart enough')
@@ -323,7 +358,7 @@ class TextPreprocessor:
                         veiled_detected = True
                         break
 
-        if veiled_detected:
+        if veiled_detected and not has_antithetical_praise:
             augmented.append("veiled_insult_litotes")
 
         return augmented
