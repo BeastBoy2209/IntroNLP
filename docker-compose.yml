@@ -1,0 +1,27 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    volumes:
+      - ./data:/app/data   # moderator-editable lexicon (data/custom_lexicon.json) survives restarts
+    restart: unless-stopped
+
+  ui:
+    build: .
+    command: ["streamlit", "run", "src/app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
+    ports: ["8501:8501"]
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+  bot:
+    build: .
+    command: ["python", "src/telegram_bot.py"]
+    env_file: .env
+    environment:
+      MODERATION_API_URL: http://api:8000/moderate   # bot falls back to in-process model if the API is down
+    volumes:
+      - ./data:/app/data
+    depends_on: [api]
+    restart: unless-stopped
+    profiles: ["bot"]                                # start with:  docker compose --profile bot up -d

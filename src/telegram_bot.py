@@ -51,6 +51,9 @@ class ModerationVerdict:
     strike_count: int = 0
     backend_used: str = "fastapi"  # 'fastapi' or 'local_fallback'
     latency_ms: float = 0.0
+    categories: List[str] = field(default_factory=list)
+    severity: str = "none"
+    reasons: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -71,11 +74,13 @@ class ModerationEngine:
     """
     def __init__(
         self,
-        api_url: str = "http://localhost:8000/predict",
+        api_url: str = "http://localhost:8000/moderate",
         threshold: float = 0.80,
         model_path: str = "models/production_model.joblib",
-        vectorizer_path: str = "models/tfidf_vectorizer.joblib"
+        vectorizer_path: str = "models/tfidf_vectorizer.joblib",
+        use_api: bool = True
     ):
+        self.use_api = use_api
         self.api_url = api_url
         self.threshold = threshold
         self.model_path = model_path
@@ -94,54 +99,42 @@ class ModerationEngine:
             "fallbacks_used": 0
         }
 
-        # Lazy-loaded local fallback pipeline
+        # Lazy-loaded local fallback pipeline + per-user recent messages (flood detection)
         self._local_model = None
-        self._local_vectorizer = None
-        self._local_preprocessor = None
+        self._recent: Dict[int, List[Tuple[float, str]]] = {}
+        self._history: Dict[int, List[str]] = {}
 
     def _ensure_local_model(self):
-        """Loads local models for offline fallback if not already loaded."""
+        """Loads the shared hybrid pipeline (model + rules) for in-process inference."""
         if self._local_model is None:
-            logger.info("Initializing in-process local fallback pipeline...")
-            if not os.path.exists(self.model_path) or not os.path.exists(self.vectorizer_path):
-                raise FileNotFoundError(
-                    f"Model artifacts missing at {self.model_path} or {self.vectorizer_path}"
-                )
-            self._local_model = joblib.load(self.model_path)
-            self._local_vectorizer = joblib.load(self.vectorizer_path)
-            self._local_preprocessor = TextPreprocessor(
-                lemmatize=True,
-                preserve_negations=True,
-                resolve_veiled_toxicity=True
-            )
-            logger.info("Local fallback model loaded successfully.")
+            from src.moderation import get_pipeline
+            logger.info("Initializing in-process moderation pipeline...")
+            self._local_model = get_pipeline()
+            logger.info("Local pipeline loaded successfully.")
 
-    def predict_local(self, text: str) -> Tuple[str, float, Dict[str, float], str]:
-        """Performs fast in-process inference using the production ensemble."""
+    def predict_local(self, text: str, context: Optional[List[str]] = None) -> Dict[str, Any]:
+        """In-process inference through the same pipeline the API serves."""
         self._ensure_local_model()
-        cleaned = self._local_preprocessor.transform(text)
-        vec = self._local_vectorizer.transform([cleaned])
-        pred_label = self._local_model.predict(vec)[0]
-        probs = self._local_model.predict_proba(vec)[0]
-        prob_dict = {
-            cls_name: float(prob)
-            for cls_name, prob in zip(self._local_model.classes_, probs)
+        v = self._local_model.analyze(text, context=context)
+        return {
+            "label": v.label, "confidence": v.confidence, "probabilities": v.probabilities,
+            "cleaned_text": v.cleaned_text, "categories": v.categories, "severity": v.severity,
+            "flags": v.flags, "reasons": v.reasons,
         }
-        confidence = prob_dict[pred_label]
-        return pred_label, confidence, prob_dict, cleaned
 
-    async def predict_api(self, text: str, timeout_sec: float = 1.0) -> Tuple[str, float, Dict[str, float], str]:
-        """Calls the FastAPI /predict microservice asynchronously."""
+    async def predict_api(self, text: str, timeout_sec: float = 1.0, context: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Calls the FastAPI /moderate microservice asynchronously."""
         async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            resp = await client.post(self.api_url, json={"text": text})
+            resp = await client.post(self.api_url, json={"text": text, "context": context or []})
             resp.raise_for_status()
             data = resp.json()
-            return (
-                data["predicted_label"],
-                float(data["confidence"]),
-                {k: float(v) for k, v in data["probabilities"].items()},
-                data["cleaned_text"]
-            )
+            return {
+                "label": data["label"], "confidence": float(data["confidence"]),
+                "probabilities": {k: float(v) for k, v in data["probabilities"].items()},
+                "cleaned_text": data.get("cleaned_text", ""), "categories": data.get("categories", []),
+                "severity": data.get("severity", "none"), "flags": data.get("flags", []),
+                "reasons": data.get("reasons", []),
+            }
 
     async def evaluate_message(
         self,
@@ -156,12 +149,23 @@ class ModerationEngine:
         backend_used = "fastapi"
 
         # 1. Attempt API prediction, fall back to local model on failure
-        try:
-            pred_label, confidence, prob_dict, cleaned = await self.predict_api(text)
-        except Exception:
-            backend_used = "local_fallback"
-            self.stats["fallbacks_used"] += 1
-            pred_label, confidence, prob_dict, cleaned = self.predict_local(text)
+        history = self._history.setdefault(user_id, [])
+        context = history[-3:]
+        res = None
+        if self.use_api:
+            try:
+                res = await self.predict_api(text, context=context)
+            except Exception:
+                self.stats["fallbacks_used"] += 1
+        if res is None:
+            backend_used = "local" if not self.use_api else "local_fallback"
+            res = self.predict_local(text, context=context)
+        history.append(text)
+        del history[:-5]
+        pred_label, confidence = res["label"], res["confidence"]
+        prob_dict, cleaned = res["probabilities"], res["cleaned_text"]
+        categories, severity, flags = res["categories"], res["severity"], res["flags"]
+        reasons = res["reasons"]
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         self.stats["total_inspected"] += 1
@@ -178,7 +182,22 @@ class ModerationEngine:
         action = "ALLOW"
         action_reason = "Message compliant with community standards."
 
-        if pred_label == "Normal":
+        # Repeated identical messages from one user within 60 s -> flood/spam
+        now = time.time()
+        recent = [(t, m) for t, m in self._recent.get(user_id, []) if now - t < 60]
+        recent.append((now, text.strip().lower()))
+        self._recent[user_id] = recent
+        repeats = sum(1 for _, m in recent if m == text.strip().lower())
+        if repeats >= 3 and pred_label != "Toxic":
+            pred_label, confidence = "Spam", max(confidence, 0.95)
+            categories = categories + ["flood"]
+
+        if "self_harm_risk" in flags and pred_label == "Normal":
+            action = "ESCALATE"
+            action_reason = "Possible self-harm risk: no penalty, routed to a human moderator with support resources."
+            self.stats["escalated"] = self.stats.get("escalated", 0) + 1
+
+        elif pred_label == "Normal":
             action = "ALLOW"
             action_reason = f"Normal dialogue (confidence: {confidence:.1%})."
             self.stats["normal_allowed"] += 1
@@ -200,7 +219,9 @@ class ModerationEngine:
                 self.stats["normal_allowed"] += 1
 
         elif pred_label == "Toxic":
-            if confidence >= self.threshold:
+            # Repeat offenders are held to a stricter threshold (-0.10 per prior strike, max -0.20)
+            eff_threshold = max(0.5, self.threshold - 0.10 * min(user_record.strikes, 2))
+            if confidence >= eff_threshold or severity == "critical":
                 action = "WARN_DELETE"
                 user_record.strikes += 1
                 user_record.last_violation_time = time.time()
@@ -241,7 +262,10 @@ class ModerationEngine:
             action_reason=action_reason,
             strike_count=user_record.strikes,
             backend_used=backend_used,
-            latency_ms=latency_ms
+            latency_ms=latency_ms,
+            categories=categories,
+            severity=severity,
+            reasons=reasons,
         )
 
     def set_threshold(self, new_threshold: float):
@@ -272,7 +296,7 @@ async def run_simulation(
       - Spam link purging.
       - Safe Wikipedia conversational traffic.
     """
-    engine = ModerationEngine(threshold=threshold)
+    engine = ModerationEngine(threshold=threshold, use_api=False)
     engine._ensure_local_model()
 
     simulated_events = [
@@ -357,7 +381,8 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
         filters, ContextTypes
     )
 
-    engine = ModerationEngine(threshold=threshold)
+    api_url = os.getenv("MODERATION_API_URL", "").strip()
+    engine = ModerationEngine(threshold=threshold, api_url=api_url, use_api=bool(api_url))
     engine._ensure_local_model()
 
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -382,6 +407,7 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
             "*/stats* — View moderation activity breakdown\n"
             "*/test <text>* — Test any sentence against the NLP model without penalty\n"
             "*/set_threshold <0.5-0.95>* — Update confidence threshold (Admins only)\n"
+            "*/ban_word <term>* / */allow_word <term>* — Teach the lexicon new slang (Admins only)\n"
             "*/reset_strikes <user_id>* — Reset strike record for a user (Admins only)\n\n"
             "⚖️ *Strike Escalation Policy:*\n"
             "• Strike 1: Warning notification + message deletion\n"
@@ -412,17 +438,20 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
 
         badge = {"Normal": "🟢 Normal", "Toxic": "🔴 Toxic", "Spam": "🟡 Spam"}.get(verdict.predicted_label)
         result_text = (
-            f"🔬 *Diagnostic NLP Evaluation*\n\n"
-            f"*Input:* \"{query}\"\n"
-            f"*Verdict:* {badge}\n"
-            f"*Confidence:* `{verdict.confidence:.2%}`\n"
-            f"*Cleaned Text:* `{verdict.cleaned_text}`\n"
-            f"*Simulated Action:* `{verdict.action}`\n"
-            f"*Inference Latency:* `{verdict.latency_ms:.2f} ms`"
+            "🔬 Diagnostic evaluation (no penalty)\n\n"
+            f"Verdict: {badge} ({verdict.confidence:.0%})\n"
+            f"Categories: {', '.join(verdict.categories) or '-'}\n"
+            f"Severity: {verdict.severity}\n"
+            f"Why: {'; '.join(verdict.reasons[:3]) or '-'}\n"
+            f"Action: {verdict.action}\n"
+            f"Latency: {verdict.latency_ms:.2f} ms"
         )
-        await update.message.reply_text(result_text, parse_mode="Markdown")
+        await update.message.reply_text(result_text)
 
     async def cmd_set_threshold(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await _is_admin(update, context):
+            await update.message.reply_text("Only group admins can change the threshold.")
+            return
         if not context.args:
             await update.message.reply_text("Usage: `/set_threshold <0.50 - 0.95>`", parse_mode="Markdown")
             return
@@ -433,16 +462,51 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
         except ValueError as e:
             await update.message.reply_text(f"❌ Error: {str(e)}")
 
+    async def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        if update.effective_chat.type == "private":
+            return True
+        member = await context.bot.get_chat_member(update.effective_chat.id, update.effective_user.id)
+        return member.status in ("administrator", "creator")
+
+    async def cmd_ban_word(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not context.args or not await _is_admin(update, context):
+            await update.message.reply_text("Usage (admins): /ban_word <word or phrase>")
+            return
+        term = " ".join(context.args)
+        engine._local_model.add_custom_term(term, "Toxic", 0.85)
+        await update.message.reply_text(f"Added '{term}' to the toxic lexicon (active immediately).")
+
+    async def cmd_allow_word(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not context.args or not await _is_admin(update, context):
+            await update.message.reply_text("Usage (admins): /allow_word <word or phrase>")
+            return
+        term = " ".join(context.args)
+        engine._local_model.add_allow_term(term)
+        await update.message.reply_text(f"'{term}' will no longer be flagged by lexicon rules.")
+
     async def handle_incoming_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = update.effective_message
-        if not msg or not msg.text:
+        text = (msg.text or msg.caption) if msg else None
+        if not text:
             return
 
         user = update.effective_user
+        if user and user.is_bot:
+            return
         user_id = user.id if user else 9999
         username = user.username or (user.first_name if user else "user")
 
-        verdict = await engine.evaluate_message(msg.text, user_id=user_id, username=username)
+        # Group admins are never moderated
+        chat = update.effective_chat
+        if user and chat and chat.type != "private":
+            try:
+                member = await context.bot.get_chat_member(chat.id, user.id)
+                if member.status in ("administrator", "creator"):
+                    return
+            except Exception:
+                pass
+
+        verdict = await engine.evaluate_message(text, user_id=user_id, username=username)
 
         if verdict.action in ("WARN_DELETE", "SPAM_PURGE"):
             try:
@@ -450,18 +514,33 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
                 await msg.delete()
 
                 # 2. Post notification in group
+                cats = ", ".join(verdict.categories) or verdict.predicted_label
                 notification = (
-                    f"⚠️ *Moderation Action on @{username}*\n"
+                    f"⚠️ Moderation action on @{username}\n"
                     f"{verdict.action_reason}\n"
-                    f"_(Model: {verdict.predicted_label}, confidence: {verdict.confidence:.1%})_"
+                    f"({cats}, confidence {verdict.confidence:.0%})"
                 )
-                await context.bot.send_message(
-                    chat_id=update.effective_chat.id,
-                    text=notification,
-                    parse_mode="Markdown"
-                )
+                await context.bot.send_message(chat_id=update.effective_chat.id, text=notification)
+                # 3. Enforce the escalation ladder (requires the bot to be a group admin)
+                if verdict.action == "WARN_DELETE" and user and verdict.strike_count == 2:
+                    from datetime import datetime, timedelta, timezone
+                    from telegram import ChatPermissions
+                    await context.bot.restrict_chat_member(
+                        chat_id=update.effective_chat.id, user_id=user.id,
+                        permissions=ChatPermissions(can_send_messages=False),
+                        until_date=datetime.now(timezone.utc) + timedelta(minutes=10))
+                elif verdict.action == "WARN_DELETE" and user and verdict.strike_count >= 3:
+                    await context.bot.ban_chat_member(chat_id=update.effective_chat.id, user_id=user.id)
             except Exception as e:
                 logger.error(f"Failed to execute moderation action: {e}")
+        elif verdict.action == "ESCALATE":
+            try:
+                await msg.reply_text(
+                    "💙 It sounds like you may be going through something difficult. "
+                    "You're not alone — please consider talking to someone you trust or a local crisis line. "
+                    "A moderator has been notified.")
+            except Exception as e:
+                logger.error(f"Failed to send support message: {e}")
 
     app = ApplicationBuilder().token(token).build()
     app.add_handler(CommandHandler("start", cmd_start))
@@ -469,17 +548,35 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("test", cmd_test))
     app.add_handler(CommandHandler("set_threshold", cmd_set_threshold))
-    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_incoming_message))
+    app.add_handler(CommandHandler("stats", cmd_status))
+    app.add_handler(CommandHandler("ban_word", cmd_ban_word))
+    app.add_handler(CommandHandler("allow_word", cmd_allow_word))
+    app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & (~filters.COMMAND), handle_incoming_message))
 
     return app, engine
 
 
+def load_dotenv(path: str = ".env") -> None:
+    """Tiny .env loader (KEY=VALUE lines), so the bot runs without extra dependencies."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    for candidate in (path, os.path.join(root, ".env")):
+        if os.path.exists(candidate):
+            with open(candidate, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            return
+
+
 if __name__ == "__main__":
+    load_dotenv()
     import argparse
     parser = argparse.ArgumentParser(description="Automated Content Moderation Telegram Bot & Simulator")
     parser.add_argument("--simulate", action="store_true", help="Run the multi-user offline moderation simulation")
     parser.add_argument("--token", type=str, default=os.getenv("TELEGRAM_BOT_TOKEN"), help="Live Telegram bot token")
-    parser.add_argument("--threshold", type=float, default=0.80, help="Confidence threshold tau (default: 0.80)")
+    parser.add_argument("--threshold", type=float, default=float(os.getenv("MODERATION_THRESHOLD", "0.80")), help="Confidence threshold tau (default: 0.80)")
     args = parser.parse_args()
 
     if args.simulate or not args.token:

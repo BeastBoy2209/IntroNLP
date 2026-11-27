@@ -1,0 +1,94 @@
+{
+  "test_set": {
+    "n": 11376,
+    "class_counts": {
+      "Normal": 8000,
+      "Toxic": 3245,
+      "Spam": 131
+    },
+    "model_only": {
+      "accuracy": 0.926951476793249,
+      "macro_f1": 0.9227128606509902
+    },
+    "hybrid": {
+      "accuracy": 0.9213255977496484,
+      "macro_f1": 0.9067416051434795
+    },
+    "confusion_hybrid": [
+      [
+        7524,
+        465,
+        11
+      ],
+      [
+        406,
+        2836,
+        3
+      ],
+      [
+        9,
+        1,
+        121
+      ]
+    ],
+    "confusion_model": [
+      [
+        7658,
+        341,
+        1
+      ],
+      [
+        477,
+        2767,
+        1
+      ],
+      [
+        9,
+        2,
+        120
+      ]
+    ],
+    "labels": [
+      "Normal",
+      "Toxic",
+      "Spam"
+    ],
+    "throughput_msg_per_s": 337.4574895239605,
+    "ms_per_msg": 2.963336215802071
+  },
+  "stress_suite": {
+    "n": 80,
+    "by_class": {
+      "Normal": {
+        "n": 24,
+        "model_only": 0.75,
+        "hybrid": 1.0
+      },
+      "Toxic": {
+        "n": 44,
+        "model_only": 0.4318181818181818,
+        "hybrid": 1.0
+      },
+      "Spam": {
+        "n": 12,
+        "model_only": 0.08333333333333333,
+        "hybrid": 1.0
+      }
+    },
+    "model_only": 0.475,
+    "hybrid": 1.0
+  },
+  "blind_first_run": {
+    "n": 54,
+    "hybrid": 50,
+    "model_only": 32,
+    "note": "hybrid 50/54 on first contact; 3 rule families added afterwards"
+  },
+  "blind_after_fix": {
+    "n": 54,
+    "hybrid": 53
+  },
+  "single_message_ms": 2.0722872897749767,
+  "rules_count": 85,
+  "tests": "113"
+}

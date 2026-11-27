@@ -1,564 +1,357 @@
 """
-Streamlit Web Demonstration Portal for Automated Content Moderation (Milestone: Week 11).
+Moderation Studio - minimal web UI for the Automated Content Moderation project.
 Authors: Timur Kharitonov, Danial Kairov
-Features:
-  - Real-time Interactive Text Classification (Normal, Toxic, Spam)
-  - Compositional Litotes & Veiled Toxicity Detection ('not smart enough')
-  - Calibrated Confidence Gauges & Multi-class Probability Breakdown
-  - Token-Level Explainability / Attribution Highlighting
-  - Batch Processing Simulation & CSV Export
-  - Model Performance Benchmark Viewer & Architecture Blueprint
+
+Run:  streamlit run src/app.py
+Three workspaces: Analyze (single message), Batch (many messages / CSV), Chat simulator (strike policy).
+Everything is powered by the shared hybrid pipeline in src/moderation.py.
 """
+import asyncio
+import html
+import json
 import os
 import sys
-import time
-import json
-import joblib
+
 import pandas as pd
-import numpy as np
 import streamlit as st
 
-# Ensure project root is discoverable
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from src.preprocessing import TextPreprocessor
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, ROOT)
+from src.moderation import CATEGORY_LABELS, ModerationPipeline, decide_action
 
-# --- Streamlit Page Configuration ---
-st.set_page_config(
-    page_title="Content Moderation Studio",
-    page_icon="🛡️",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+st.set_page_config(page_title="Moderation Studio", page_icon="◼", layout="centered")
 
-# Custom Styling
+COLORS = {"Normal": "#15803d", "Toxic": "#b91c1c", "Spam": "#b45309"}
+TINTS = {"Normal": "#ecfdf3", "Toxic": "#fef2f2", "Spam": "#fffbeb"}
+ACTION_TEXT = {"ALLOW": "Allowed", "REVIEW": "Needs review", "DELETE": "Removed", "ESCALATE": "Escalated to human"}
+
 st.markdown("""
 <style>
-    .main-header {
-        font-size: 2.2rem;
-        font-weight: 700;
-        color: #1E3A8A;
-        margin-bottom: 0.2rem;
-    }
-    .sub-header {
-        font-size: 1.05rem;
-        color: #4B5563;
-        margin-bottom: 1.5rem;
-    }
-    .card-normal {
-        background-color: #ECFDF5;
-        border-left: 6px solid #10B981;
-        padding: 1rem;
-        border-radius: 8px;
-        margin-bottom: 1rem;
-    }
-    .card-toxic {
-        background-color: #FEF2F2;
-        border-left: 6px solid #EF4444;
-        padding: 1rem;
-        border-radius: 8px;
-        margin-bottom: 1rem;
-    }
-    .card-spam {
-        background-color: #FFFBEB;
-        border-left: 6px solid #F59E0B;
-        padding: 1rem;
-        border-radius: 8px;
-        margin-bottom: 1rem;
-    }
-    .metric-value {
-        font-size: 1.8rem;
-        font-weight: 700;
-    }
-    .badge-normal {
-        background-color: #10B981;
-        color: white;
-        padding: 4px 12px;
-        border-radius: 12px;
-        font-weight: bold;
-    }
-    .badge-toxic {
-        background-color: #EF4444;
-        color: white;
-        padding: 4px 12px;
-        border-radius: 12px;
-        font-weight: bold;
-    }
-    .badge-spam {
-        background-color: #F59E0B;
-        color: white;
-        padding: 4px 12px;
-        border-radius: 12px;
-        font-weight: bold;
-    }
+  .block-container {max-width: 960px; padding-top: 2.2rem;}
+  #MainMenu, footer, header [data-testid="stToolbar"] {visibility: hidden;}
+  h1 {font-size: 1.6rem !important; font-weight: 650 !important; letter-spacing: -0.02em; margin-bottom: 0;}
+  .sub {color: #6b7280; font-size: .95rem; margin: .15rem 0 1.4rem 0;}
+  .card {border: 1px solid #e5e7eb; border-radius: 14px; padding: 1.1rem 1.25rem; background: #fff; margin: .9rem 0;}
+  .verdict {display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap;}
+  .verdict .label {font-size: 1.7rem; font-weight: 700; letter-spacing: -0.02em;}
+  .verdict .action {font-size: .95rem; color: #374151;}
+  .meter {height: 6px; border-radius: 99px; background: #eef0f2; margin: .8rem 0 .2rem 0; overflow: hidden;}
+  .meter > div {height: 100%; border-radius: 99px;}
+  .muted {color: #6b7280; font-size: .85rem;}
+  .chip {display: inline-block; padding: 2px 10px; margin: 0 6px 6px 0; border-radius: 99px; font-size: .8rem;
+         border: 1px solid #e5e7eb; background: #f9fafb; color: #374151;}
+  .chip.bad {background: #fef2f2; border-color: #fecaca; color: #991b1b;}
+  .chip.warn {background: #fffbeb; border-color: #fde68a; color: #92400e;}
+  .chip.ok {background: #ecfdf3; border-color: #bbf7d0; color: #166534;}
+  .text-view {font-size: 1.02rem; line-height: 1.65; white-space: pre-wrap; word-break: break-word;}
+  mark.Toxic {background: #fecaca; color: #7f1d1d; border-radius: 4px; padding: 0 3px;}
+  mark.Spam  {background: #fde68a; color: #78350f; border-radius: 4px; padding: 0 3px;}
+  .bar-row {display: flex; align-items: center; gap: .7rem; margin: .35rem 0; font-size: .88rem;}
+  .bar-row .name {width: 56px; color: #374151;}
+  .bar-row .track {flex: 1; height: 8px; background: #eef0f2; border-radius: 99px; overflow: hidden;}
+  .bar-row .fill {height: 100%; border-radius: 99px;}
+  .bar-row .val {width: 48px; text-align: right; color: #6b7280; font-variant-numeric: tabular-nums;}
+  ul.why {margin: .3rem 0 0 1.1rem; padding: 0; color: #374151; font-size: .93rem;}
+  .stTabs [data-baseweb="tab-list"] {gap: 1.4rem;}
+  .stTextArea textarea, .stTextInput input {background: #fff !important; border-radius: 10px;}
 </style>
 """, unsafe_allow_html=True)
 
-# --- Resource Caching ---
-@st.cache_resource(show_spinner="Loading NLP Models and Vectorizer...")
-def load_nlp_pipeline():
-    """Loads preprocessor, TF-IDF vectorizer, and production ensemble model into memory."""
-    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    models_dir = os.path.join(root_dir, "models")
-    
-    prod_model_path = os.path.join(models_dir, "production_model.joblib")
-    base_model_path = os.path.join(models_dir, "baseline_logreg.joblib")
-    vec_path = os.path.join(models_dir, "tfidf_vectorizer.joblib")
-    meta_path = os.path.join(models_dir, "production_metadata.json")
 
-    chosen_model_path = prod_model_path if os.path.exists(prod_model_path) else base_model_path
-    
-    model = joblib.load(chosen_model_path)
-    vectorizer = joblib.load(vec_path)
-    
-    metadata = {}
-    if os.path.exists(meta_path):
-        with open(meta_path, "r", encoding="utf-8") as f:
-            metadata = json.load(f)
+@st.cache_resource(show_spinner="Loading models…")
+def load_pipeline() -> ModerationPipeline:
+    return ModerationPipeline()
 
-    preprocessor = TextPreprocessor(
-        lower=True,
-        expand_contractions=True,
-        remove_html=True,
-        replace_urls=True,
-        normalize_elongations=True,
-        demask_obfuscation=True,
-        resolve_veiled_toxicity=True,
-        remove_punctuation=True,
-        remove_stopwords=True,
-        preserve_negations=True,
-        lemmatize=True
-    )
-    
-    return model, vectorizer, preprocessor, metadata
 
-# Load models
-try:
-    model, vectorizer, preprocessor, metadata = load_nlp_pipeline()
-    pipeline_ready = True
-except Exception as e:
-    pipeline_ready = False
-    pipeline_error = str(e)
+def highlight(v) -> str:
+    """Render normalised text with evidence spans highlighted."""
+    text = v.normalized_text
+    spans = sorted([(e["start"], e["end"], e["label"]) for e in v.evidence if e["end"] > e["start"] and e["weight"] >= 0.3])
+    merged = []
+    for s, e, lab in spans:
+        if merged and s < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e, lab])
+    out, pos = [], 0
+    for s, e, lab in merged:
+        out.append(html.escape(text[pos:s]))
+        out.append(f'<mark class="{lab}">{html.escape(text[s:e])}</mark>')
+        pos = e
+    out.append(html.escape(text[pos:]))
+    return "".join(out)
 
-# --- Sidebar: System Configuration & Moderation Policies ---
+
+def prob_bars(probs: dict) -> str:
+    rows = []
+    for name in ("Normal", "Toxic", "Spam"):
+        p = probs.get(name, 0.0)
+        rows.append(f'<div class="bar-row"><span class="name">{name}</span><span class="track">'
+                    f'<span class="fill" style="display:block;width:{p*100:.1f}%;background:{COLORS[name]}"></span></span>'
+                    f'<span class="val">{p*100:.1f}%</span></div>')
+    return "".join(rows)
+
+
+def chips(v) -> str:
+    out = []
+    for c in v.categories:
+        cls = "bad" if v.label == "Toxic" else "warn"
+        out.append(f'<span class="chip {cls}">{html.escape(CATEGORY_LABELS.get(c, c))}</span>')
+    for f in v.flags:
+        label = {"self_harm_risk": "Self-harm risk", "pii_exposure": "Personal data", "shouting": "Shouting",
+                 "flooding": "Flooding", "unsupported_language": "Unsupported language"}.get(f, f)
+        out.append(f'<span class="chip warn">{label}</span>')
+    if v.language != "en":
+        names = {"ru": "Russian", "uk": "Ukrainian", "es": "Spanish", "de": "German", "fr": "French",
+                 "mixed": "Mixed language", "other": "Other", "unsupported": "Unsupported language"}
+        out.append(f'<span class="chip">{names.get(v.language, v.language)}</span>')
+    return "".join(out)
+
+
+pipe = load_pipeline()
+
+# ---------------------------------------------------------------- Sidebar (policy only)
 with st.sidebar:
-    st.image("https://img.icons8.com/fluency/96/shield.png", width=64)
-    st.title("Moderation Studio")
-    st.markdown("**Authors:** Timur Kharitonov, Danial Kairov  \n**Course:** Intro to NLP (2026)")
+    st.markdown("**Policy**")
+    tau = st.slider("Removal threshold", 0.50, 0.95, 0.80, 0.05,
+                    help="Minimum confidence for automatic removal. Threats, hate and self-harm incitement are always removed.")
+    strict = st.toggle("Strict mode", value=False, help="Lower the threshold to 0.55.")
+    threshold = 0.55 if strict else tau
+    st.caption(f"Effective threshold · **{threshold:.0%}**")
     st.divider()
+    st.caption(f"Model · {pipe.model_name}")
+    st.caption("Languages · EN, RU, UK, ES, DE, FR")
 
-    st.subheader("⚙️ System Status")
-    if pipeline_ready:
-        st.success("🟢 Production Model Loaded")
-        model_name = metadata.get("model_name", type(model).__name__)
-        st.caption(f"**Architecture:** {model_name}")
-        st.caption(f"**Vocab Dimension:** {len(vectorizer.get_feature_names_out()):,} N-grams")
-    else:
-        st.error(f"🔴 Model Offline: {pipeline_error}")
+st.markdown("# Moderation Studio")
+st.markdown('<div class="sub">Detects toxic content and spam in real time — with the reason behind every decision.</div>',
+            unsafe_allow_html=True)
 
-    st.divider()
-    st.subheader("🛡️ Policy Thresholds")
-    confidence_threshold = st.slider(
-        "Action Confidence Threshold (τ)",
-        min_value=0.50,
-        max_value=0.95,
-        value=0.70,
-        step=0.05,
-        help="Confidence score required to automatically block or flag a message."
-    )
-    
-    strict_mode = st.toggle("Strict Mode (Zero-Tolerance)", value=False, help="Lowers threshold to 0.55 for aggressive toxic filtering.")
-    active_threshold = 0.55 if strict_mode else confidence_threshold
+tab_an, tab_batch, tab_chat, tab_about = st.tabs(["Analyze", "Batch", "Chat simulator", "About"])
 
-    st.caption(f"Effective Threshold: **{active_threshold*100:.0f}%**")
-    st.divider()
-    st.info("💡 **Tip:** Use the pre-set buttons in Tab 1 to test explicit slurs, commercial scams, and veiled litotes like *'not smart enough'*.")
+# ================================================================ Analyze
+EXAMPLES = {
+    "Friendly": "Thanks for the help, that fixed it!",
+    "Insult": "Why are you so dumb? Nobody asked for your opinion.",
+    "Veiled insult": "Honestly, you are not smart enough to understand this topic.",
+    "Threat": "I know where you live. Watch your back.",
+    "Hate": "All those immigrants are vermin and should go back.",
+    "Obfuscated": "you are a st00pid f u c k i n g id10t",
+    "Crypto scam": "Join t.me/earnfast — make $500/day, guaranteed 100x profit!",
+    "Phishing": "Your account has been suspended. Verify your account now: bit.ly/3xYz",
+    "Praise": "u are not smart, u are genius",
+    "Distress": "I want to kill myself",
+    "Русский · оскорбление": "ты тупой урод, иди отсюда",
+    "Русский · спам": "Заработок без вложений, пиши в лс!",
+    "Sarcasm": "Oh wow, nice one genius. Nobody asked, cry more.",
+    "Español": "Eres un idiota, vete a la mierda",
+    "Deutsch": "Du bist ein Arschloch, halt die Fresse",
+    "Algospeak": "you should just unalive yourself",
+}
 
-# --- Header Section ---
-st.markdown('<div class="main-header">Automated Content Moderation Studio</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-header">Real-time triaging of user-generated content into <b>Normal</b>, <b>Toxic</b>, and <b>Spam</b> with compositional litotes detection.</div>', unsafe_allow_html=True)
+with tab_an:
+    st.session_state.setdefault("msg", EXAMPLES["Veiled insult"])
 
-if not pipeline_ready:
-    st.error(f"Unable to launch moderation studio. Error: {pipeline_error}")
-    st.stop()
+    def _pick():
+        key = st.session_state.get("ex_pick")
+        if key:
+            st.session_state["msg"] = EXAMPLES[key]
 
-# --- Main Application Tabs ---
-tab1, tab2, tab_bot, tab3, tab4 = st.tabs([
-    "🔍 Live Single Message Tester",
-    "📊 Batch Moderation Simulator",
-    "🤖 Telegram Bot & Escalation Engine",
-    "📈 Model Leaderboard & Diagnostics",
-    "🏗️ Architecture & REST API"
-])
+    st.pills("Examples", list(EXAMPLES), key="ex_pick", on_change=_pick, label_visibility="collapsed")
+    text = st.text_area("Message", key="msg", height=110, label_visibility="collapsed",
+                        placeholder="Type or paste a message…  (Ctrl/⌘ + Enter to analyze)")
+    with st.expander("Earlier messages from the same user (optional context)"):
+        ctx_raw = st.text_area("Context", key="ctx", height=80, label_visibility="collapsed",
+                               placeholder="One earlier message per line, oldest first. Catches insults split over several messages.")
+    context = [l.strip() for l in ctx_raw.splitlines() if l.strip()]
 
-# =========================================================================
-# TAB 1: Live Interactive Tester with Explainability
-# =========================================================================
-with tab1:
-    st.subheader("Test Individual Message")
-    st.write("Enter custom text or click one of the diagnostic benchmark buttons below:")
-
-    # Preset Test Samples (Row 1)
-    col_pre1, col_pre2, col_pre3, col_pre4 = st.columns(4)
-    preset_text = None
-
-    if col_pre1.button("🟢 Normal Discourse"):
-        preset_text = "Thank you for updating the bibliography and improving the citations on this page."
-    if col_pre2.button("🔴 Explicit Toxic"):
-        preset_text = "You are a complete idiot and a disgusting moron, leave now!"
-    if col_pre3.button("⚠️ Veiled Litotes"):
-        preset_text = "Honestly, you are not smart enough to understand this topic."
-    if col_pre4.button("🧠 Veiled Idiom (Low IQ)"):
-        preset_text = "You clearly have a room temperature IQ, stop posting here."
-
-    # Preset Test Samples (Row 2: Week 12 Disambiguation)
-    col_pre5, col_pre6, col_pre7 = st.columns(3)
-    if col_pre5.button("💡 Antithesis ('not smart, genius')"):
-        preset_text = "Honestly, u are not smart, u are genius! Keep up the brilliant work."
-    if col_pre6.button("🌟 Cognitive Praise ('high IQ')"):
-        preset_text = "I checked your test results, your IQ is high and your logic is great."
-    if col_pre7.button("🟡 Commercial Spam"):
-        preset_text = "URGENT! You have won £1000 cash! Claim right now at http://win-now.biz"
-
-    # Input Area
-    user_input = st.text_area(
-        "Message Content:",
-        value=preset_text if preset_text else "Honestly, you are not smart enough to understand this.",
-        height=90,
-        placeholder="Type any message to test moderation..."
-    )
-
-    col_btn, col_info = st.columns([1, 4])
-    analyze_btn = col_btn.button("Analyze Content", type="primary", use_container_width=True)
-
-    if user_input.strip():
-        t0 = time.perf_counter()
-        # Clean and predict
-        cleaned_text = preprocessor.transform(user_input)
-        vec_input = vectorizer.transform([cleaned_text if cleaned_text.strip() else "<EMPTY>"])
-        pred_label = str(model.predict(vec_input)[0])
-        
-        has_proba = hasattr(model, "predict_proba")
-        probs = model.predict_proba(vec_input)[0] if has_proba else [0.33, 0.33, 0.33]
-        model_classes = list(model.classes_)
-        
-        prob_dict = {cls: float(probs[model_classes.index(cls)]) for cls in ["Normal", "Toxic", "Spam"] if cls in model_classes}
-        confidence = float(max(probs))
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-
-        # Action Decision
-        if pred_label == "Normal":
-            action = "APPROVED"
-            card_class = "card-normal"
-            badge_class = "badge-normal"
-            icon = "✅"
-        elif pred_label == "Toxic":
-            if confidence >= active_threshold:
-                action = "BLOCKED & REMOVED"
-            else:
-                action = "FLAGGED FOR HUMAN REVIEW"
-            card_class = "card-toxic"
-            badge_class = "badge-toxic"
-            icon = "🚫"
-        else: # Spam
-            if confidence >= active_threshold:
-                action = "BLOCKED (SPAM FILTER)"
-            else:
-                action = "FLAGGED FOR REVIEW"
-            card_class = "card-spam"
-            badge_class = "badge-spam"
-            icon = "⚠️"
-
-        st.divider()
-
-        # Display Top Summary Card
+    if text.strip():
+        v = pipe.analyze(text, context=context)
+        action, why = decide_action(v, threshold)
+        color = COLORS[v.label]
+        shown_label = {"Normal": "Normal", "Toxic": "Toxic", "Spam": "Spam"}[v.label]
         st.markdown(f"""
-        <div class="{card_class}">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div>
-                    <span style="font-size: 1.1rem; font-weight: 600; color: #374151;">Predicted Classification:</span>
-                    <span class="{badge_class}" style="margin-left: 8px; font-size: 1.1rem;">{icon} {pred_label}</span>
-                </div>
-                <div>
-                    <span style="font-size: 1rem; color: #6B7280;">Moderation Decision: <b>{action}</b></span>
-                </div>
-            </div>
-            <div style="margin-top: 10px; display: flex; gap: 40px;">
-                <div>Confidence Certainty: <b>{confidence*100:.1f}%</b></div>
-                <div>Inference Latency: <b>{latency_ms:.2f} ms</b></div>
-                <div>Content Sanitization: <code>{cleaned_text if cleaned_text else '(empty)'}</code></div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+<div class="card" style="border-left: 5px solid {color}; background: {TINTS[v.label]};">
+  <div class="verdict">
+    <span class="label" style="color:{color}">{shown_label}</span>
+    <span class="action"><b>{ACTION_TEXT[action]}</b> · {v.confidence:.0%} confidence</span>
+  </div>
+  <div class="meter"><div style="width:{v.confidence*100:.0f}%; background:{color}"></div></div>
+  <div class="muted">{html.escape(why)}</div>
+</div>""", unsafe_allow_html=True)
 
-        # Multi-class Probabilities & Attribution Breakdown
-        col_probs, col_attr = st.columns([1, 1])
+        c_chips = chips(v)
+        if c_chips:
+            st.markdown(c_chips, unsafe_allow_html=True)
 
-        with col_probs:
-            st.markdown("#### 📊 Posterior Probability Distribution")
-            prob_df = pd.DataFrame({
-                "Category": list(prob_dict.keys()),
-                "Probability": [v for v in prob_dict.values()]
-            })
-            st.bar_chart(prob_df.set_index("Category"), color="#3B82F6", height=240)
+        st.markdown("**Why**")
+        items = "".join(f"<li>{html.escape(r)}</li>" for r in dict.fromkeys(v.reasons))
+        st.markdown(f'<ul class="why">{items}</ul>', unsafe_allow_html=True)
+        if v.guards:
+            st.markdown(f'<div class="muted" style="margin-top:.4rem">Context guards applied: '
+                        f'{html.escape("; ".join(v.guards))}</div>', unsafe_allow_html=True)
 
-            for cat, p in prob_dict.items():
-                st.write(f"**{cat}:** `{p*100:.2f}%`")
+        st.markdown("**Message**")
+        st.markdown(f'<div class="card text-view">{highlight(v)}</div>', unsafe_allow_html=True)
 
-        with col_attr:
-            st.markdown("#### 🔬 Token Attribution & Key Indicators")
-            st.write("Identified semantic units contributing to classification:")
-            
-            tokens = cleaned_text.split()
-            if not tokens:
-                st.caption("No content-bearing tokens identified.")
-            else:
-                attribution_data = []
-                for tok in tokens:
-                    # Check if token carries known domain weights
-                    if tok in ("not_smart", "not_smart_enough", "veiled_insult_litotes", "not_bright", "room_temperature_iq"):
-                        attr = "⚠️ Veiled Toxicity Indicator"
-                        impact = "+ High Toxic (Litotes)"
-                    elif tok in ("idiot", "moron", "stupid", "fuck", "bitch", "shit", "ugly"):
-                        attr = "🚫 Explicit Toxic Keyword"
-                        impact = "++ Direct Hostility"
-                    elif tok in ("url", "call", "free", "txt", "claim", "prize", "won"):
-                        attr = "🟡 Commercial Spam Trigger"
-                        impact = "+ High Spam Signal"
-                    elif tok in ("thank", "update", "improve", "article", "citation", "reference", "please"):
-                        attr = "🟢 Constructive Normative Token"
-                        impact = "+ Normal Polarity"
-                    else:
-                        attr = "Neutral Content Word"
-                        impact = "Balanced Weight"
-                    attribution_data.append({"Token / N-Gram": tok, "Semantic Role": attr, "Influence": impact})
-                
-                st.dataframe(pd.DataFrame(attribution_data), use_container_width=True, height=240)
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.markdown("**Probabilities**")
+            st.markdown(prob_bars(v.probabilities), unsafe_allow_html=True)
+        with col_b:
+            st.markdown("**Model alone**" + (" · *blind to this text*" if v.model_blind else ""))
+            st.markdown(prob_bars(v.model_probabilities), unsafe_allow_html=True)
 
-# =========================================================================
-# TAB 2: Batch Moderation Simulator
-# =========================================================================
-with tab2:
-    st.subheader("High-Volume Batch Moderation")
-    st.write("Process multiple messages simultaneously to test stream ingestion throughput.")
-
-    default_batch = (
-        "Thank you for helping us clean up this reference section.\n"
-        "You are so stupid and you should delete your account!\n"
-        "Claim your free £1000 cash prize now at http://win-now.biz\n"
-        "Honestly, you are not smart enough to participate in this discussion.\n"
-        "This article is not long enough and needs further citations.\n"
-        "Stop acting like an id10t and a troll.\n"
-        "We agree to merge sections 3 and 4 per the consensus."
-    )
-
-    batch_input = st.text_area("Enter one message per line:", value=default_batch, height=180)
-    
-    if st.button("Run Batch Moderation", type="primary"):
-        lines = [line.strip() for line in batch_input.split("\n") if line.strip()]
-        
-        if lines:
-            t_batch_start = time.perf_counter()
-            cleaned_lines = [preprocessor.transform(line) for line in lines]
-            vec_batch = vectorizer.transform([c if c.strip() else "<EMPTY>" for c in cleaned_lines])
-            preds = model.predict(vec_batch)
-            probs = model.predict_proba(vec_batch) if hasattr(model, "predict_proba") else None
-            batch_time = (time.perf_counter() - t_batch_start) * 1000.0
-
-            batch_records = []
-            for i, line in enumerate(lines):
-                lbl = str(preds[i])
-                conf = float(max(probs[i])) if probs is not None else 1.0
-                
-                if lbl == "Normal":
-                    decision = "APPROVED"
-                elif conf >= active_threshold:
-                    decision = "AUTO-BLOCKED"
-                else:
-                    decision = "FLAGGED"
-
-                batch_records.append({
-                    "Message": line,
-                    "Predicted Class": lbl,
-                    "Confidence": f"{conf*100:.1f}%",
-                    "Moderation Action": decision
-                })
-
-            res_df = pd.DataFrame(batch_records)
-
-            st.success(f"Processed **{len(lines)} messages** in **{batch_time:.2f} ms** ({batch_time/len(lines):.2f} ms/doc).")
-            st.dataframe(res_df, use_container_width=True)
-
-            # Distribution chart
-            col_chart1, col_chart2 = st.columns(2)
-            with col_chart1:
-                st.markdown("##### Category Breakdown")
-                st.bar_chart(res_df["Predicted Class"].value_counts())
-            with col_chart2:
-                st.markdown("##### Action Decision Breakdown")
-                st.bar_chart(res_df["Moderation Action"].value_counts())
-
-            # CSV Download
-            csv_data = res_df.to_csv(index=False).encode('utf-8')
-            st.download_button(
-                "📥 Download Moderation Report (CSV)",
-                data=csv_data,
-                file_name="moderated_batch_report.csv",
-                mime="text/csv"
-            )
-
-# =========================================================================
-# TAB: Telegram Bot & Escalation Engine (Week 12)
-# =========================================================================
-with tab_bot:
-    st.subheader("Telegram Bot Microservice & Automated Escalation Engine")
-    st.write(
-        "Demonstrates the real-time group moderation guardian implemented in `src/telegram_bot.py`. "
-        "The bot continuously monitors incoming chat streams, applies the calibrated threshold ($\\tau$), "
-        "and enforces a progressive 3-strike escalation policy with automatic message deletion."
-    )
-
-    col_rule1, col_rule2, col_rule3 = st.columns(3)
-    with col_rule1:
-        st.markdown("""
-        <div class="card-toxic">
-            <h4>⚠️ Strike 1 / 3</h4>
-            <p><b>Action:</b> Instant Message Deletion</p>
-            <p>Formal in-chat warning issued to user. Penalty logged to state.</p>
-        </div>
-        """, unsafe_allow_html=True)
-    with col_rule2:
-        st.markdown("""
-        <div class="card-toxic">
-            <h4>🔇 Strike 2 / 3</h4>
-            <p><b>Action:</b> Message Deletion + Mute</p>
-            <p>Second violation triggers temporary 10-minute chat restriction.</p>
-        </div>
-        """, unsafe_allow_html=True)
-    with col_rule3:
-        st.markdown("""
-        <div class="card-toxic">
-            <h4>🚫 Strike 3 / 3</h4>
-            <p><b>Action:</b> Message Deletion + Ban</p>
-            <p>Permanent expulsion from group to protect community members.</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.divider()
-    st.subheader("Live Multi-User Telegram Moderation Simulation")
-    st.write("Run the automated scenario simulating real chat events (polite users, antithetical compliments, spam bots, and toxic adversaries):")
-
-    if st.button("🚀 Run Live Telegram Moderation Simulation", type="primary"):
-        import asyncio
-        from src.telegram_bot import run_simulation
-        sim_df = asyncio.run(run_simulation(threshold=active_threshold, verbose=False))
-
-        st.success(f"Simulation completed across {len(sim_df)} messages with threshold τ = {active_threshold:.2f}!")
-
-        # Metrics overview
-        col_m1, col_m2, col_m3, col_m4 = st.columns(4)
-        col_m1.metric("Total Inspected", len(sim_df))
-        col_m2.metric("Normal Allowed", len(sim_df[sim_df['action'] == 'ALLOW']))
-        col_m3.metric("Toxic Deleted", len(sim_df[sim_df['action'] == 'WARN_DELETE']))
-        col_m4.metric("Spam Purged", len(sim_df[sim_df['action'] == 'SPAM_PURGE']))
-
-        # Render styled dataframe
-        def highlight_actions(val):
-            if val == "ALLOW":
-                return "background-color: #D1FAE5; color: #065F46; font-weight: bold;"
-            elif val == "WARN_DELETE":
-                return "background-color: #FEE2E2; color: #991B1B; font-weight: bold;"
-            elif val == "SPAM_PURGE":
-                return "background-color: #FEF3C7; color: #92400E; font-weight: bold;"
-            return ""
-
-        styled_sim = sim_df[["username", "message", "predicted_label", "confidence", "action", "strike_count", "action_reason"]].style.map(
-            highlight_actions, subset=["action"]
-        ).format({"confidence": "{:.1%}"})
-
-        st.dataframe(styled_sim, use_container_width=True)
-
-    st.divider()
-    st.subheader("Available Telegram Bot Commands")
-    st.code("""
-/start                    - Welcome message & system capability overview
-/help                     - Community rules & 3-strike escalation policy
-/status                   - Real-time engine health, active threshold tau, backend status
-/stats                    - Summary of inspected messages, strikes issued, purged spam
-/test <message>           - Diagnostic sandbox testing (zero penalties)
-/set_threshold <0.5-0.95> - Dynamic policy tuning by group administrators
-/reset_strikes <user_id>  - Pardon a reformed community member
-    """, language="text")
-
-# =========================================================================
-# TAB 3: Model Leaderboard & Diagnostics
-# =========================================================================
-with tab3:
-    st.subheader("Empirical Model Leaderboard (Week 9 Results)")
-    st.write("Quantitative comparison across 6 machine learning architectures evaluated on the test partition ($N = 11,376$):")
-
-    report_csv_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reports", "model_comparison.csv"))
-    if os.path.exists(report_csv_path):
-        bench_df = pd.read_csv(report_csv_path)
-        st.dataframe(bench_df.style.highlight_max(subset=["Accuracy", "Macro F1"], color="#D1FAE5"), use_container_width=True)
+        with st.expander("Model signals · token contributions"):
+            if v.model_blind:
+                st.caption("The statistical model has no vocabulary for this text (e.g. non-English), "
+                           "so the decision comes from the rule layer.")
+            elif v.top_tokens:
+                tdf = pd.DataFrame(v.top_tokens).rename(columns={"token": "Token / n-gram", "weight": f"Pushes toward {v.label}"})
+                st.dataframe(tdf, width="stretch", hide_index=True)
+            st.caption(f"Preprocessed for the model: `{v.cleaned_text or '∅'}` · {v.latency_ms:.2f} ms")
     else:
-        st.warning("Benchmark CSV not found at reports/model_comparison.csv")
+        st.caption("Enter a message to analyze it.")
 
-    st.divider()
-    st.subheader("Diagnostic Visualizations")
-    col_fig1, col_fig2 = st.columns(2)
-
-    fig_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "reports", "figures"))
-    cm_img = os.path.join(fig_dir, "confusion_matrix.png")
-    pareto_img = os.path.join(fig_dir, "model_latency_vs_f1.png")
-
-    with col_fig1:
-        if os.path.exists(cm_img):
-            st.image(cm_img, caption="Confusion Matrix Analysis (Baseline & Error Boundaries)", use_container_width=True)
+# ================================================================ Batch
+with tab_batch:
+    st.caption("One message per line, or upload a CSV with a `text` column.")
+    default = ("Thanks for reviewing the draft!\nyou are a worthless idiot\nFree iPhone! Click bit.ly/3xYz\n"
+               "I will find you and hurt you\nПривет, как дела?\nты тупой урод\nThe meeting moved to 5pm")
+    up = st.file_uploader("CSV", type=["csv"], label_visibility="collapsed")
+    raw = st.text_area("Messages", value=default, height=170, label_visibility="collapsed")
+    if st.button("Moderate", type="primary"):
+        if up is not None:
+            df_in = pd.read_csv(up)
+            col = "text" if "text" in df_in.columns else df_in.columns[0]
+            lines = df_in[col].dropna().astype(str).tolist()[:5000]
         else:
-            st.caption("Confusion matrix image not found.")
-
-    with col_fig2:
-        if os.path.exists(pareto_img):
-            st.image(pareto_img, caption="Pareto Frontier: Inference Latency vs Macro F1-Score", use_container_width=True)
+            lines = [l.strip() for l in raw.splitlines() if l.strip()]
+        if lines:
+            verdicts = pipe.analyze_batch(lines)
+            rows = []
+            for v in verdicts:
+                a, _ = decide_action(v, threshold)
+                rows.append({"Message": v.text, "Label": v.label, "Confidence": v.confidence, "Action": ACTION_TEXT[a],
+                             "Category": ", ".join(CATEGORY_LABELS.get(c, c) for c in v.categories) or "—"})
+            res = pd.DataFrame(rows)
+            n = len(res)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Messages", n)
+            m2.metric("Normal", int((res.Label == "Normal").sum()))
+            m3.metric("Toxic", int((res.Label == "Toxic").sum()))
+            m4.metric("Spam", int((res.Label == "Spam").sum()))
+            st.dataframe(res, width="stretch", hide_index=True,
+                         column_config={"Confidence": st.column_config.ProgressColumn(min_value=0, max_value=1, format="percent"),
+                                        "Message": st.column_config.TextColumn(width="medium")})
+            st.download_button("Download CSV", res.to_csv(index=False).encode("utf-8"), "moderation_report.csv", "text/csv")
         else:
-            st.caption("Pareto frontier image not found.")
+            st.warning("No messages to process.")
 
-# =========================================================================
-# TAB 4: Architecture & REST API Integration
-# =========================================================================
-with tab4:
-    st.subheader("System Architecture & Integration Blueprint")
-    st.write("How Streamlit UI interacts with the FastAPI backend and prepares for the Week 12 Telegram bot:")
+# ================================================================ Chat simulator
+with tab_chat:
+    st.caption("Simulates the Telegram guardian: remove violations, then warn → 10-minute mute → ban on repeated toxicity.")
+    from src.telegram_bot import ModerationEngine
 
-    st.code("""
-+---------------------------------------------------------------------------------+
-|                                 CLIENT TIER                                     |
-|                                                                                 |
-|   +------------------------------------+    +-------------------------------+   |
-|   |  Streamlit Demonstration Studio    |    |  Telegram Moderation Bot      |   |
-|   |  (Week 11 - Interactive Portal)    |    |  (Week 12 - Group Guardian)   |   |
-|   +-----------------+------------------+    +---------------+---------------+   |
-+---------------------|---------------------------------------|-------------------+
-                      |                                       |
-                      | HTTP REST JSON (/predict)             | HTTP REST JSON
-                      v                                       v
-+---------------------------------------------------------------------------------+
-|                                FASTAPI BACKEND                                  |
-|                                                                                 |
-|   1. Async Lifespan Management: Pre-warmed model & vectorizer in RAM            |
-|   2. Pydantic Contract Validation: Length checks & schema conformance           |
-|   3. Preprocessing Engine: Litotes binding (not_smart_enough) + URL retention   |
-|   4. TF-IDF Inference: 50,000 N-gram features (1 to 3 words)                    |
-|   5. Soft-Voting Meta-Ensemble: Logistic Regression + Calibrated Linear SVM     |
-|   6. Response Payload: { label, confidence, probabilities, latency_ms }         |
-+---------------------------------------------------------------------------------+
-    """, language="text")
+    if "engine" not in st.session_state or st.session_state.get("engine_tau") != threshold:
+        old = st.session_state.get("engine")
+        eng = ModerationEngine(threshold=threshold, use_api=False)
+        if old is not None:
+            eng.strike_records = old.strike_records
+        st.session_state["engine"], st.session_state["engine_tau"] = eng, threshold
+        st.session_state.setdefault("chat_log", [])
+    engine = st.session_state["engine"]
 
-    st.divider()
-    st.subheader("Live REST API Sample Call")
-    st.write("Test the FastAPI backend directly using cURL or Python `requests`:")
-    st.code("""
-curl -X POST "http://127.0.0.1:8000/predict" \\
-     -H "Content-Type: application/json" \\
-     -d '{"text": "Honestly, you are not smart enough to understand this."}'
-    """, language="bash")
+    with st.form("chat_form", clear_on_submit=True, border=False):
+        col_u, col_m, col_s = st.columns([1.1, 3.4, 0.8])
+        user = col_u.selectbox("Sender", ["alice", "bob", "troll_99"], label_visibility="collapsed")
+        msg = col_m.text_input("Message", label_visibility="collapsed", placeholder="Send a message as the selected user…")
+        sent = col_s.form_submit_button("Send", type="primary", width="stretch")
+    if sent and msg.strip():
+        uid = {"alice": 101, "bob": 102, "troll_99": 103}[user]
+        verdict = asyncio.run(engine.evaluate_message(msg, user_id=uid, username=user))
+        st.session_state["chat_log"].append((user, msg, verdict))
+
+    c1, c2 = st.columns([1, 1])
+    if c1.button("Run demo scenario"):
+        demo = [("alice", "Thanks everyone for the quick fix!"), ("troll_99", "you are a worthless idiot"),
+                ("troll_99", "shut up you pathetic loser"), ("bob", "Join t.me/earnfast and make $500/day"),
+                ("troll_99", "I know where you live"), ("alice", "Привет всем!")]
+        for u, m in demo:
+            uid = {"alice": 101, "bob": 102, "troll_99": 103}[u]
+            st.session_state["chat_log"].append((u, m, asyncio.run(engine.evaluate_message(m, user_id=uid, username=u))))
+    if c2.button("Reset chat"):
+        st.session_state["chat_log"] = []
+        engine.strike_records.clear()
+
+    for u, m, vd in reversed(st.session_state.get("chat_log", [])):
+        removed = vd.action in ("WARN_DELETE", "SPAM_PURGE")
+        color = COLORS["Toxic"] if vd.action == "WARN_DELETE" else COLORS["Spam"] if vd.action == "SPAM_PURGE" else (
+            "#6b7280" if vd.action == "ESCALATE" else COLORS["Normal"])
+        outcome = {"ALLOW": "Delivered", "WARN_DELETE": "Removed", "SPAM_PURGE": "Removed (spam)", "ESCALATE": "Escalated"}[vd.action]
+        strikes = f" · strike {vd.strike_count}/3" if vd.action == "WARN_DELETE" else ""
+        shown = "<s>" + html.escape(m) + "</s>" if removed else html.escape(m)
+        st.markdown(f"""
+<div class="card" style="border-left:4px solid {color}; padding:.7rem 1rem; margin:.5rem 0;">
+  <div class="muted"><b style="color:#111827">@{html.escape(u)}</b> · <span style="color:{color}"><b>{outcome}</b>{strikes}</span></div>
+  <div style="margin:.2rem 0">{shown}</div>
+  <div class="muted">{html.escape(vd.action_reason)}</div>
+</div>""", unsafe_allow_html=True)
+
+# ================================================================ About
+with tab_about:
+    st.markdown("**How it works**")
+    st.markdown(
+        "1. **Normalize** — unicode, hidden characters, look-alike letters, `st00pid`, `f u c k`.\n"
+        "2. **Model** — TF-IDF (1–3-grams) + soft-voting ensemble of Logistic Regression and calibrated SVM.\n"
+        "3. **Rules** — explainable detectors for threats, self-harm, hate, dog-whistles, harassment, doxxing, phishing, scams, sarcasm cues "
+        "(English, Russian, Ukrainian, Spanish, German, French) plus a moderator-editable lexicon.\n"
+        "4. **Context guards** — negation, praise, quoting, and non-directed slang reduce false positives.\n"
+        "5. **Fuse** — evidence from rules and model is combined into calibrated probabilities and a policy action."
+    )
+    st.markdown("**Covered categories**")
+    st.markdown("".join(f'<span class="chip">{l}</span>' for k, l in CATEGORY_LABELS.items() if not k.endswith("_model")),
+                unsafe_allow_html=True)
+    ev_path = os.path.join(ROOT, "reports", "pipeline_evaluation.json")
+    if os.path.exists(ev_path):
+        with open(ev_path, encoding="utf-8") as f:
+            ev = json.load(f)
+        st.markdown("**Held-out test set (11,376 messages)**")
+        st.dataframe(pd.DataFrame({
+            "System": ["Model only", "Hybrid pipeline"],
+            "Accuracy": [ev["model_only"]["accuracy"], ev["hybrid_pipeline"]["accuracy"]],
+            "Macro F1": [ev["model_only"]["macro_f1"], ev["hybrid_pipeline"]["macro_f1"]],
+            "Toxic F1": [ev["model_only"]["per_class_f1"]["Toxic"], ev["hybrid_pipeline"]["per_class_f1"]["Toxic"]],
+            "Spam F1": [ev["model_only"]["per_class_f1"]["Spam"], ev["hybrid_pipeline"]["per_class_f1"]["Spam"]],
+        }), width="stretch", hide_index=True,
+            column_config={c: st.column_config.NumberColumn(format="%.3f") for c in ["Accuracy", "Macro F1", "Toxic F1", "Spam F1"]})
+        st.caption("The test set is English Wikipedia comments + SMS spam, so it cannot measure the extra categories "
+                   "(threats, hate, Russian, …); those are covered by the adversarial test suite instead.")
+    st.markdown("**Teach the engine new slang** (takes effect immediately, no retraining)")
+    with st.form("lex_form", clear_on_submit=True, border=False):
+        c1, c2, c3, c4 = st.columns([3, 1.3, 1.2, 1])
+        term = c1.text_input("Term", label_visibility="collapsed", placeholder="word or phrase")
+        kind = c2.selectbox("Kind", ["Toxic", "Spam", "Allow"], label_visibility="collapsed")
+        wt = c3.slider("Strength", 0.3, 0.99, 0.85, 0.05, label_visibility="collapsed")
+        add = c4.form_submit_button("Add", width="stretch")
+    if add and term.strip():
+        if kind == "Allow":
+            pipe.add_allow_term(term)
+        else:
+            pipe.add_custom_term(term, kind, wt)
+        st.success(f"Added “{term.strip()}” as {kind.lower()}.")
+    lex = pipe.custom_lexicon()
+    entries = [(e["term"], "Toxic", e["weight"]) for e in lex.get("toxic", [])] + \
+              [(e["term"], "Spam", e["weight"]) for e in lex.get("spam", [])] + [(a, "Allow", None) for a in lex.get("allow", [])]
+    if entries:
+        st.dataframe(pd.DataFrame(entries, columns=["Term", "Kind", "Strength"]), width="stretch", hide_index=True)
+        rm = st.selectbox("Remove a term", [""] + [e[0] for e in entries], label_visibility="collapsed")
+        if rm and st.button("Remove"):
+            pipe.remove_custom_term(rm)
+            st.rerun()
+
+    st.markdown("**Known limits**")
+    st.markdown("- Sarcasm is caught only through explicit cues (“nice one genius”, `/s`, “cry more”); deadpan irony is not\n"
+                "- Context is limited to the author's last 3 messages, not the whole thread or who is being replied to\n"
+                "- Rule lexicons cover EN, RU, UK, ES, DE, FR; other languages are routed to human review\n"
+                "- Brand-new slang and dog-whistles need a moderator to add them above (or `/ban_word` in Telegram)\n"
+                "- Anything unlisted relies on the English statistical model.")

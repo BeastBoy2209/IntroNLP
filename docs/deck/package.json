@@ -1,0 +1,5 @@
+{
+  "name": "moderation-studio-deck",
+  "private": true,
+  "dependencies": { "pptxgenjs": "^3.12.0" }
+}

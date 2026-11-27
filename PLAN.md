@@ -97,6 +97,14 @@
     - Executed academic notebook (`notebooks/08_telegram_bot_week12.ipynb`) and exported standalone report (`reports/08_telegram_bot_week12.html`).
     - Integrated live Telegram moderation simulation tab and diagnostic presets into Streamlit UI (`src/app.py`).
 
+- [~] **Week 13 (in progress): Hybrid Moderation Engine, Out-of-Distribution Testing & UI Redesign**
+  - New shared engine `src/moderation.py` (ML model + EN/RU rule layer + context guards) used by API, bot and UI.
+  - New categories: threats, self-harm incitement/risk, identity hate, sexual harassment, doxxing, phishing, crypto/promo spam, flooding; obfuscation (homoglyphs, leetspeak, spaced letters); Russian.
+  - Fixed: Russian text was silently classified as Spam; bot never reached the API (wrong response keys); mute/ban were announced but not enforced.
+  - Adversarial regression suite `tests/test_adversarial.py` (74 tests total passing); `src/evaluate_pipeline.py` compares model-only vs hybrid.
+  - Redesigned minimal Streamlit UI (`src/app.py`): Analyze / Batch / Chat simulator / About.
+  - Closed the documented limits (`src/lexicons.py`): sarcasm cues, dog-whistles/algospeak/emoji threats, Ukrainian/Spanish/German/French lexicons, unsupported-language routing to human review, conversation context (split insults, repeat-offender threshold), and a runtime-editable lexicon (`data/custom_lexicon.json`, UI + `/ban_word`, `/allow_word`). 113 tests passing.
+
 - [ ] **Week 13: End-to-End Testing & Future Roadmap**
   - End-to-end integration testing across the full pipeline on out-of-distribution messages.
   - Strategic documentation for future milestones (multilingual adaptation, contextual conversational history, transfer learning via fine-tuned Transformer / BERT architectures).
