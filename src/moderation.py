@@ -525,6 +525,24 @@ _BENIGN_SLANG = _rx(
     r"\b(?:пиздец|охуенн\w*|ахуенн\w*|охуительн\w*|пиздатый|пиздато|заебись|заебумба|хуево|охуеть|блин)\b(?=.*(?:круто|класс|супер|здорово|отлично|жарко|холодно|красив\w*|вкусн\w*|устал\w*|много))")
 
 
+_GUARDS = (
+    # pattern, multiplier for covered rule hits, multiplier for the model's Toxic probability, explanation
+    (_NEGATED_INSULT, 0.15, 0.2, "negated insult (e.g. 'you are not stupid')"),
+    (_META_TALK, 0.2, 0.25, "meta-discussion / reported speech about insults"),
+    (_PRAISE, 0.35, 0.25, "praise / compliment"),
+    (_BENIGN_SLANG, 0.25, 0.25, "non-directed slang / dislike of a thing, not a person"),
+)
+# Model Toxic probability of the unguarded remainder above which the guards stop discounting the model
+_RESIDUAL_TOXIC = 0.8
+
+
+def _to_word_end(text: str, start: int, end: int) -> Tuple[int, int]:
+    """Extend a guard span to the end of the word it stops in ('idiot' -> 'idiots')."""
+    while 0 < end < len(text) and text[end - 1].isalnum() and text[end].isalnum():
+        end += 1
+    return start, end
+
+
 @dataclass
 class Verdict:
     text: str
@@ -721,6 +739,18 @@ class ModerationPipeline:
                 blind[i] = False
         return probs, blind, X
 
+    def _toxic_outside(self, norm: str, spans: List[Tuple[int, int, float]]) -> bool:
+        """Does the model still see abuse once the guarded fragments are cut out?"""
+        chars = list(norm)
+        for a, b, _ in spans:
+            chars[a:b] = " " * (b - a)
+        rest = _BARE_DOMAIN_RE.sub(" http://link ", "".join(chars))
+        cleaned = self.preprocessor.transform(rest)
+        if not cleaned.split():
+            return False
+        probs, blind, _ = self._model_probs([cleaned])
+        return not blind[0] and probs[0]["Toxic"] >= _RESIDUAL_TOXIC
+
     def _top_tokens(self, X, i: int, label: str, k: int = 8) -> List[Dict[str, Any]]:
         if self._lr is None or label not in self.model_classes:
             return []
@@ -791,32 +821,38 @@ class ModerationPipeline:
             flags.append("self_harm_risk")
             reasons.append(risk_hits[0].reason)
 
-        # ---- context guards (soften non-severe toxic evidence) ----
-        soften = 1.0
+        # ---- context guards (soften only the evidence each guard actually covers) ----
+        guard_spans: List[Tuple[int, int, float]] = []  # (start, end, weight multiplier for rules)
         model_toxic_factor = 1.0
-        if _NEGATED_INSULT.search(norm):
-            soften, model_toxic_factor = 0.15, 0.2
-            guards.append("negated insult (e.g. 'you are not stupid')")
-        if _META_TALK.search(norm):
-            soften, model_toxic_factor = min(soften, 0.2), min(model_toxic_factor, 0.25)
-            guards.append("meta-discussion / reported speech about insults")
         has_sarcasm = any(h.category == "sarcasm" for h in hits)
         if has_sarcasm:
             guards.append("sarcasm cue: praise is not taken at face value")
-        if _PRAISE.search(norm) and not has_sarcasm:
-            soften = min(soften, 0.35)
-            model_toxic_factor = min(model_toxic_factor, 0.25)
-            guards.append("praise / compliment")
-        if _BENIGN_SLANG.search(norm):
-            soften = min(soften, 0.25)
-            model_toxic_factor = min(model_toxic_factor, 0.25)
-            guards.append("non-directed slang / dislike of a thing, not a person")
+        view = norm.replace("ё", "е").replace("Ё", "Е")
+        for pattern, rule_factor, model_factor, name in _GUARDS:
+            if pattern is _PRAISE and has_sarcasm:
+                continue
+            spans = [_to_word_end(view, *m.span()) for m in pattern.finditer(view)]
+            if spans:
+                guard_spans.extend((a, b, rule_factor) for a, b in spans)
+                model_toxic_factor = min(model_toxic_factor, model_factor)
+                guards.append(name)
 
         adj_hits: List[Hit] = []
+        unguarded_toxic = False
         for h in hits:
-            if h.label == "Toxic" and not h.severe and soften < 1.0:
-                h = Hit(h.rule_id, h.category, h.label, h.weight * soften, h.evidence, h.start, h.end, h.reason, h.severe)
+            if h.label == "Toxic":
+                # a hit is covered when its last word lies inside a guarded fragment
+                covering = [f for a, b, f in guard_spans if a < h.end <= b]
+                if covering and not h.severe:
+                    h = Hit(h.rule_id, h.category, h.label, h.weight * min(covering), h.evidence, h.start, h.end,
+                            h.reason, h.severe)
+                elif not covering and h.weight >= 0.3:
+                    unguarded_toxic = True
             adj_hits.append(h)
+
+        # The guards may discount the model only if nothing abusive is left outside the guarded fragments
+        if guard_spans and not blind and (unguarded_toxic or self._toxic_outside(norm, guard_spans)):
+            model_toxic_factor = 1.0
 
         # ---- structural signals: flooding / pii / shouting ----
         letters = [c for c in norm if c.isalpha()]
@@ -860,7 +896,7 @@ class ModerationPipeline:
                                     "Compositional litotes (veiled insult) detected by preprocessor"))
         p = dict(base)
         has_severe = any(h.severe for h in adj_hits)
-        if "self_harm_risk" in flags and not has_severe:
+        if "self_harm_risk" in flags and not has_severe and not unguarded_toxic:
             model_toxic_factor = min(model_toxic_factor, 0.1)
         if model_toxic_factor < 1.0 and not has_severe:
             lost = p["Toxic"] * (1.0 - model_toxic_factor)

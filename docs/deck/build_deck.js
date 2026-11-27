@@ -108,7 +108,7 @@ pres.addSection({ title: "Problem & data" });
 // ================================================================ 3. what we built
 {
   const s = slideC("One engine, three ways to use it", "Problem & data",
-    "Результат — единый движок, доступный как REST API, веб-интерфейс и Telegram-бот. Внизу ключевые цифры: шесть языков, 85 детекторов, около двух миллисекунд на сообщение и 117 автотестов.");
+    "Результат — единый движок, доступный как REST API, веб-интерфейс и Telegram-бот. Внизу ключевые цифры: шесть языков, 85 детекторов, около одной миллисекунды на сообщение и 141 автотест.");
   const cols = [
     ["REST API", "FastAPI · /predict, /predict/batch, /moderate. Full verdict: label, confidence, categories, reasons, evidence spans.", C.accent4],
     ["Web UI", "Streamlit. Highlights what triggered the decision, shows model vs. final probabilities, batch CSV, chat simulator.", C.accent6],
@@ -121,7 +121,7 @@ pres.addSection({ title: "Problem & data" });
     txt(s, c[0], { x: x + 0.35, y: 2.7, w: 3.3, h: 0.5, fontSize: 24, bold: true, fontFace: THEME.headFontFace, objectName: `product ${i + 1} title` });
     txt(s, c[1], { x: x + 0.35, y: 3.3, w: 3.25, h: 1.3, fontSize: 14, color: C.text2, objectName: `product ${i + 1} text` });
   });
-  const stats = [["6", "languages"], ["85", "rule detectors"], [`~${Math.round(M.single_message_ms)} ms`, "per message"], ["117", "automated tests"]];
+  const stats = [["6", "languages"], ["85", "rule detectors"], [`~${Math.round(M.single_message_ms)} ms`, "per message"], ["141", "automated tests"]];
   stats.forEach((st, i) => {
     const x = MX + i * 3.08;
     txt(s, st[0], { x, y: 5.1, w: 2.9, h: 0.95, fontSize: 48, bold: true, fontFace: THEME.headFontFace, color: C.accent4, objectName: `stat ${i + 1} value` });
@@ -228,7 +228,7 @@ pres.addSection({ title: "Results" });
 {
   const t = M.test_set, st = M.stress_suite, b = M.blind_first_run;
   const s = slideC("Rules fix what the benchmark cannot see", "Results",
-    "Ключевой слайд, и мы говорим о нём честно. На стандартном тесте Jigsaw плюс SMS правила стоят около 1,6 пункта macro-F1: там ссылки и телефоны в комментариях Википедии дают лишний спам. Зато этот тест не содержит ни русского, ни угроз, ни фишинга. Поэтому мы написали свежий слепой набор из 54 фраз уже после настройки: гибрид — 92,6 процента с первого раза против 59 у одной модели. Набор из 80 фраз — in-sample, мы его показываем только как регрессионный.");
+    "Ключевой слайд, и мы говорим о нём честно. На стандартном тесте Jigsaw плюс SMS правила стоят около 1,4 пункта macro-F1: там ссылки и телефоны в комментариях Википедии дают лишний спам. Зато этот тест не содержит ни русского, ни угроз, ни фишинга. Поэтому мы написали свежий слепой набор из 54 фраз уже после настройки: гибрид — 92,6 процента с первого раза против 59 у одной модели. Набор из 80 фраз — in-sample, мы его показываем только как регрессионный.");
   s.addChart(pres.charts.BAR, [
     { name: "Model alone", labels: ["Held-out test (EN, macro-F1)", "Blind set (54, accuracy)", "Dev stress suite (80, accuracy)"], values: [pct(t.model_only.macro_f1), pct(b.model_only / b.n), pct(st.model_only)].map(Number) },
     { name: "Hybrid pipeline", labels: ["Held-out test (EN, macro-F1)", "Blind set (54, accuracy)", "Dev stress suite (80, accuracy)"], values: [pct(t.hybrid.macro_f1), pct(b.hybrid / b.n), pct(st.hybrid)].map(Number) },
@@ -240,7 +240,7 @@ pres.addSection({ title: "Results" });
     valGridLine: { style: "none" }, catGridLine: { style: "none" }, showLegend: true, legendPos: "b", legendFontSize: 14, legendColor: HEX.dk2, legendFontFace: "+mn-lt",
   });
   const notes = [
-    ["Held-out test", "English Wikipedia + SMS only: no Russian, threats, phishing. Rules cost 1.6 pts here (links and phone numbers in comments)."],
+    ["Held-out test", "English Wikipedia + SMS only: no Russian, threats, phishing. Rules cost 1.4 pts here (links and phone numbers in comments)."],
     ["Blind set", "54 fresh phrases written after tuning. 50 / 54 at first contact; three rule families added after, kept as a regression test."],
     ["Dev suite", "80 cases the rules were built on: in-sample, shown only as a regression check."],
   ];
@@ -356,7 +356,7 @@ pres.addSection({ title: "Product" });
 // ================================================================ 14. quality
 {
   const s = slideC("Quality, speed and honest weak spots", "Product",
-    "Матрица ошибок гибрида. Основная путаница — между Normal и Toxic: это разметка Jigsaw и граница между грубостью и токсичностью. Скорость: около двух миллисекунд на сообщение на ноутбучном CPU, около 340 сообщений в секунду в пакетном режиме полного конвейера. Слабые места: адрес почты в обычном сообщении похож на спам из-за SMS-датасета; глубокая ирония без маркеров.");
+    "Матрица ошибок гибрида. Основная путаница — между Normal и Toxic: это разметка Jigsaw и граница между грубостью и токсичностью. Скорость: около одной миллисекунды на сообщение на ноутбучном CPU, около 540 сообщений в секунду в пакетном режиме полного конвейера. Слабые места: адрес почты в обычном сообщении похож на спам из-за SMS-датасета; глубокая ирония без маркеров.");
   const cm = M.test_set.confusion_hybrid, L = ["Normal", "Toxic", "Spam"];
   const hdr = { bold: true, color: C.background1, fill: { color: C.text1 }, fontSize: 15, align: "center", valign: "middle" };
   const shade = (v, r, rowSum) => {
@@ -405,8 +405,8 @@ pres.addSection({ title: "Wrap-up" });
 {
   const s = pres.addSlide({ masterName: "TITLE", sectionTitle: "Wrap-up" });
   txt(s, "Try it", { x: 0.8, y: 0.9, w: 6, h: 1.0, fontSize: 54, bold: true, fontFace: THEME.headFontFace, color: C.background1, objectName: "closing title" });
-  txt(s, "Everything runs from one repository: API, web UI and Telegram bot, with Docker and 117 tests.", { x: 0.8, y: 2.1, w: 6.2, h: 1.2, fontSize: 20, color: C.background2, objectName: "closing sub" });
-  const cmds = [["make ui", "web UI on :8501"], ["make bot", "live Telegram bot (token in .env)"], ["docker compose up -d --build", "API + UI in containers"], ["make test", "117 tests"]];
+  txt(s, "Everything runs from one repository: API, web UI and Telegram bot, with Docker and 141 tests.", { x: 0.8, y: 2.1, w: 6.2, h: 1.2, fontSize: 20, color: C.background2, objectName: "closing sub" });
+  const cmds = [["make ui", "web UI on :8501"], ["make bot", "live Telegram bot (token in .env)"], ["docker compose up -d --build", "API + UI in containers"], ["make test", "141 tests"]];
   cmds.forEach((c, i) => {
     const y = 1.0 + i * 1.3;
     s.addShape(pres.ShapeType.roundRect, { x: 7.5, y, w: 5.2, h: 1.1, rectRadius: 0.1, fill: { color: C.text2 }, line: { color: C.text2, width: 0 }, objectName: `cmd ${i + 1}` });

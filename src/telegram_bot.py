@@ -31,6 +31,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     level=logging.INFO
 )
+# httpx logs every request URL at INFO level, and Telegram API URLs contain the bot token
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("ModerationBot")
 
 # Ensure project root is discoverable
@@ -385,6 +387,11 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
     engine = ModerationEngine(threshold=threshold, api_url=api_url, use_api=bool(api_url))
     engine._ensure_local_model()
 
+    # Bot owners: Telegram user ids allowed to change settings that apply to every chat
+    owner_ids = {int(x) for x in os.getenv("ADMIN_USER_IDS", "").replace(" ", "").split(",") if x.isdigit()}
+    if not owner_ids:
+        logger.warning("ADMIN_USER_IDS is not set: any group admin can change the global threshold, lexicon and strikes.")
+
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         welcome_text = (
             "🛡️ *Automated Content Moderation Bot*\n"
@@ -406,9 +413,9 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
             "*/status* — Inspect engine health, active threshold, and statistics\n"
             "*/stats* — View moderation activity breakdown\n"
             "*/test <text>* — Test any sentence against the NLP model without penalty\n"
-            "*/set_threshold <0.5-0.95>* — Update confidence threshold (Admins only)\n"
+            "*/set_threshold <0.50-0.99>* — Update confidence threshold (Admins only)\n"
             "*/ban_word <term>* / */allow_word <term>* — Teach the lexicon new slang (Admins only)\n"
-            "*/reset_strikes <user_id>* — Reset strike record for a user (Admins only)\n\n"
+            "*/reset_strikes <user_id>* — Reset strikes, or reply to the user's message (Admins only)\n\n"
             "⚖️ *Strike Escalation Policy:*\n"
             "• Strike 1: Warning notification + message deletion\n"
             "• Strike 2: Second warning + 10-minute temporary mute\n"
@@ -450,10 +457,10 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
 
     async def cmd_set_threshold(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await _is_admin(update, context):
-            await update.message.reply_text("Only group admins can change the threshold.")
+            await update.message.reply_text("Only bot admins can change the threshold.")
             return
         if not context.args:
-            await update.message.reply_text("Usage: `/set_threshold <0.50 - 0.95>`", parse_mode="Markdown")
+            await update.message.reply_text("Usage: `/set_threshold <0.50 - 0.99>`", parse_mode="Markdown")
             return
         try:
             val = float(context.args[0])
@@ -463,14 +470,20 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
             await update.message.reply_text(f"❌ Error: {str(e)}")
 
     async def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        """May this user change global settings? Owners only if configured, else group admins (never in private chat)."""
+        user = update.effective_user
+        if user is None:
+            return False
+        if owner_ids:
+            return user.id in owner_ids
         if update.effective_chat.type == "private":
-            return True
-        member = await context.bot.get_chat_member(update.effective_chat.id, update.effective_user.id)
+            return False
+        member = await context.bot.get_chat_member(update.effective_chat.id, user.id)
         return member.status in ("administrator", "creator")
 
     async def cmd_ban_word(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not context.args or not await _is_admin(update, context):
-            await update.message.reply_text("Usage (admins): /ban_word <word or phrase>")
+            await update.message.reply_text("Usage (bot admins): /ban_word <word or phrase>")
             return
         term = " ".join(context.args)
         engine._local_model.add_custom_term(term, "Toxic", 0.85)
@@ -478,11 +491,51 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
 
     async def cmd_allow_word(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not context.args or not await _is_admin(update, context):
-            await update.message.reply_text("Usage (admins): /allow_word <word or phrase>")
+            await update.message.reply_text("Usage (bot admins): /allow_word <word or phrase>")
             return
         term = " ".join(context.args)
         engine._local_model.add_allow_term(term)
         await update.message.reply_text(f"'{term}' will no longer be flagged by lexicon rules.")
+
+    async def cmd_reset_strikes(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await _is_admin(update, context):
+            await update.message.reply_text("Only bot admins can reset strikes.")
+            return
+        replied = update.message.reply_to_message
+        if context.args and context.args[0].isdigit():
+            target = int(context.args[0])
+        elif replied and replied.from_user:
+            target = replied.from_user.id
+        else:
+            await update.message.reply_text("Usage: /reset_strikes <user_id>, or reply to the user's message.")
+            return
+        if engine.reset_strikes(target):
+            await update.message.reply_text(f"Strikes reset for user {target}.")
+        else:
+            await update.message.reply_text(f"User {target} has no strike record.")
+
+    async def notify_moderators(update: Update, context: ContextTypes.DEFAULT_TYPE, username: str, text: str) -> int:
+        """Private message to the chat's human admins. Telegram delivers it only to admins who pressed /start."""
+        chat = update.effective_chat
+        if chat.type == "private":
+            return 0
+        try:
+            admins = await context.bot.get_chat_administrators(chat.id)
+        except Exception as e:
+            logger.error(f"Cannot list chat admins: {e}")
+            return 0
+        alert = (f"Possible self-harm risk in '{chat.title}' from @{username}. "
+                 f"No penalty was applied; please check on them.\n\nMessage: {text[:500]}")
+        sent = 0
+        for admin in admins:
+            if admin.user.is_bot:
+                continue
+            try:
+                await context.bot.send_message(chat_id=admin.user.id, text=alert)
+                sent += 1
+            except Exception as e:
+                logger.warning(f"Could not notify admin {admin.user.id}: {e}")
+        return sent
 
     async def handle_incoming_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = update.effective_message
@@ -534,11 +587,14 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
             except Exception as e:
                 logger.error(f"Failed to execute moderation action: {e}")
         elif verdict.action == "ESCALATE":
+            notified = await notify_moderators(update, context, username, text)
+            if not notified:
+                logger.warning("Self-harm risk message: no moderator could be notified.")
             try:
                 await msg.reply_text(
                     "💙 It sounds like you may be going through something difficult. "
-                    "You're not alone — please consider talking to someone you trust or a local crisis line. "
-                    "A moderator has been notified.")
+                    "You're not alone — please consider talking to someone you trust or a local crisis line."
+                    + (" A moderator has been notified." if notified else ""))
             except Exception as e:
                 logger.error(f"Failed to send support message: {e}")
 
@@ -551,6 +607,7 @@ def create_telegram_bot_application(token: str, threshold: float = 0.80):
     app.add_handler(CommandHandler("stats", cmd_status))
     app.add_handler(CommandHandler("ban_word", cmd_ban_word))
     app.add_handler(CommandHandler("allow_word", cmd_allow_word))
+    app.add_handler(CommandHandler("reset_strikes", cmd_reset_strikes))
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & (~filters.COMMAND), handle_incoming_message))
 
     return app, engine

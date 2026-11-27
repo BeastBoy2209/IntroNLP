@@ -3,7 +3,7 @@
  - out-of-distribution stress suite (adversarial + multilingual cases): model-only vs hybrid
  - latency / throughput of the full hybrid pipeline
 """
-import json, os, sys, time
+import json, os, re, subprocess, sys, time
 import pandas as pd
 from sklearn.metrics import confusion_matrix, f1_score, accuracy_score
 
@@ -78,7 +78,10 @@ def main():
 
     rules = __import__("src.moderation", fromlist=["RULES"]).RULES
     out["rules_count"] = len(rules)
-    out["tests"] = "113"
+    collected = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", os.path.join(ROOT, "tests")],
+                               capture_output=True, text=True, cwd=ROOT).stdout
+    match = re.search(r"(\d+) tests? collected", collected)
+    out["tests"] = match.group(1) if match else "unknown"
     json.dump(out, open(os.path.join(ROOT, "reports/deck_metrics.json"), "w"), indent=2, default=float)
     print(json.dumps(out, indent=2, default=float))
 

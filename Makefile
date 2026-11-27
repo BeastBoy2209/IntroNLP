@@ -3,9 +3,9 @@ PY ?= .venv/bin/python
 .PHONY: install test api ui bot simulate eval deck docker-up docker-bot
 
 install:            ## create venv and install everything
-	python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
+	python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-runtime.txt pytest
 
-test:               ## 117 tests: API, bot, adversarial, extended languages
+test:               ## 141 tests: API, bot, adversarial, extended languages, regressions
 	$(PY) -m pytest -q
 
 api:                ## REST API on :8000 (docs at /docs)

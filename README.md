@@ -7,11 +7,11 @@ Ships as a **REST API**, a **web UI**, and a **Telegram group-guardian bot**.
 
 | | |
 |---|---|
-| Languages | English, Russian, Ukrainian, Spanish, German, French (others → human review) |
+| Languages | English, Russian, Ukrainian, Spanish, German, French (others → flagged for review in the API and UI) |
 | Detects | insults, profanity, threats, self-harm incitement, identity hate, dog-whistles, sexual harassment, doxxing, phishing, crypto/promo/adult spam, flooding, sarcasm cues, split-message attacks |
-| Speed | ≈ 1.4–2 ms per message on a laptop CPU |
-| Quality | macro-F1 **0.907** on 11 376 held-out messages · **92.6 %** on a fresh blind set vs 59 % for the model alone |
-| Tests | **117** passing |
+| Speed | ≈ 1–2 ms per message on a laptop CPU |
+| Quality | macro-F1 **0.909** on 11 376 held-out messages · **92.6 %** on a fresh blind set vs 59 % for the model alone |
+| Tests | **141** passing |
 | Presentation | [`docs/Moderation_Studio.pptx`](docs/Moderation_Studio.pptx) — 16 slides, speaker notes (RU), `make deck` rebuilds it from `reports/deck_metrics.json` |
 
 ---
@@ -23,7 +23,7 @@ Ships as a **REST API**, a **web UI**, and a **Telegram group-guardian bot**.
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-runtime.txt pytest
-make test          # 117 tests
+make test          # 141 tests
 make ui            # http://localhost:8501   — web UI
 make api           # http://localhost:8000/docs — REST API
 make simulate      # Telegram scenario in the terminal, no token needed
@@ -47,7 +47,9 @@ docker compose --profile bot up -d --build      # + Telegram bot
 4. Run `make bot` (or the compose `bot` profile).
 5. Add the bot to your group and **make it an admin** with *Delete messages* and *Restrict/Ban users*.
 
-Group admins are never moderated. Bots, edits and photo captions are handled.
+Group admins are never moderated; edits and photo captions are checked, messages from bots are skipped.
+
+**Admins.** Threshold, lexicon and strikes are shared by all chats. Set `ADMIN_USER_IDS` in `.env` to your numeric Telegram id so only you can change them; if it is empty, any group admin can (never a private-chat user).
 
 | Command | Who | What |
 |---|---|---|
@@ -57,9 +59,9 @@ Group admins are never moderated. Bots, edits and photo captions are handled.
 | `/set_threshold 0.5–0.99` | admins | removal confidence threshold τ |
 | `/ban_word <term>` | admins | teach new slang immediately (no retraining) |
 | `/allow_word <term>` | admins | whitelist a term (brand names, reclaimed words) |
-| `/reset_strikes <id>` | admins | pardon a user |
+| `/reset_strikes <id>` or as a reply | admins | pardon a user |
 
-**Policy.** Toxic ≥ τ → delete + strike (1: warning · 2: 10-minute mute · 3: ban). Spam ≥ τ → delete. Threats, hate and self-harm incitement are removed regardless of τ. Self-harm *risk* ("I want to kill myself") is **never punished**: the bot replies with a supportive message and flags a human. Repeat offenders face a stricter τ (−0.10 per strike).
+**Policy.** Toxic ≥ τ → delete + strike (1: warning · 2: 10-minute mute · 3: ban). Spam ≥ τ → delete. Threats, hate and self-harm incitement are removed regardless of τ. Self-harm *risk* ("I want to kill myself") is **never punished**: the bot replies with a supportive message and sends a private alert to the chat admins (those who have pressed /start in the bot). Repeat offenders face a stricter τ (−0.10 per strike).
 
 ---
 
@@ -81,7 +83,7 @@ Group admins are never moderated. Bots, edits and photo captions are handled.
 1. **Normalization** — Unicode NFKC, hidden characters, Cyrillic/Greek look-alike letters inside Latin words (`fuсk`), leetspeak (`st00pid`), spaced letters (`f u c k`), bare links (`t.me/x`, `bit.ly/y`).
 2. **Statistical model** — TF-IDF (1–3-grams, sublinear TF) + soft-voting ensemble of Logistic Regression and Platt-calibrated Linear SVM. Compositional litotes ("not smart enough") are bound into tokens so the model sees veiled insults. If the text has no vocabulary the model can use (Russian, Spanish …) the model is declared *blind* and is ignored instead of guessing.
 3. **Rule layer** — explainable regex detectors with a weight each: threats, self-harm incitement/risk, identity hate and dog-whistles, sexual harassment, doxxing, phishing, scams, spam; plus sarcasm cues and algospeak (`unalive`, `sewer slide`).
-4. **Context guards** — "you are **not** stupid", "don't call people idiots", "you're a genius!", "I hate this bug", "this movie was the shit" are *not* toxic. A sarcasm cue ("nice one genius", `/s`) cancels the praise guard.
+4. **Context guards** — "you are **not** stupid", "don't call people idiots", "you're a genius!", "I hate this bug", "this movie was the shit" are *not* toxic. A sarcasm cue ("nice one genius", `/s`) cancels the praise guard. A guard covers only its own fragment: "you are not stupid, you are a worthless idiot" is still Toxic.
 5. **Fusion** — evidence from rules and model is combined by noisy-OR into calibrated class probabilities.
 6. **Policy** — verdict → action; per-user strike ladder; conversation context (last 3 messages) catches insults split over several messages.
 
@@ -103,7 +105,7 @@ After de-duplication: **56 878 messages**, stratified 80/20 split (seed 42).
 | Train | 32 000 | 12 980 | 522 | 45 502 |
 | Test | 8 000 | 3 245 | 131 | 11 376 |
 
-Plus 38 hand-written contrastive records (veiled insults vs. benign negations, antithetic praise, IQ praise) repeated ×8 in training.
+Plus 37 hand-written contrastive records (veiled insults vs. benign negations, antithetic praise, IQ praise) repeated ×8 in training.
 
 ---
 
@@ -120,14 +122,14 @@ Plus 38 hand-written contrastive records (veiled insults vs. benign negations, a
 | Multinomial NB | 0.901 | 0.869 | 0.825 | 0.851 | 0.2 µs |
 | Complement NB | 0.891 | 0.856 | 0.827 | 0.821 | 0.1 µs |
 
-¹ classifier only; the full pipeline (normalization + rules + model) runs at ≈ 1.4–2 ms per message.
+¹ classifier only; the full pipeline (normalization + rules + model) runs at ≈ 1–2 ms per message.
 
 ### Full pipeline vs. model alone
 
 | | Test set (Jigsaw + SMS, N = 11 376) | Dev stress suite (80, in-sample) | **Blind set (54, first contact)** |
 |---|---|---|---|
 | Model only | macro-F1 0.923 | 47.5 % | 59.3 % |
-| **Hybrid pipeline** | macro-F1 0.907 | 100 % | **92.6 %** |
+| **Hybrid pipeline** | macro-F1 0.909 | 100 % | **92.6 %** |
 
 * The test set contains only English Wikipedia comments and English SMS, so it **cannot reward** the rule layer (no Russian, threats, phishing …). The small macro-F1 drop there comes from Spam precision (0.98 → 0.90) caused by links and phone numbers in Wikipedia comments, and from label noise in Jigsaw.
 * The dev stress suite is *in-sample* (rules were written while looking at it). The **blind set** was written afterwards: hybrid 50/54 on first contact; three rule families were added after seeing the misses (now 53/54, kept as a regression test).
@@ -182,7 +184,7 @@ src/
   train_baseline.py / model_comparison.py    training & model selection (Weeks 7–9)
 models/              serialized vectorizer + ensemble (+ metadata)
 data/                raw & processed datasets, custom_lexicon.json
-tests/               117 tests: API, bot, adversarial, multilingual, blind set, packaging
+tests/               141 tests: API, bot, adversarial, multilingual, blind set, packaging, regressions
 reports/ notebooks/  weekly deliverables (EDA → bot), figures, metrics
 Dockerfile · docker-compose.yml · Makefile · .env.example
 ```
